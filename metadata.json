@@ -1,0 +1,11 @@
+{
+  "name": "Remix Heritage Commercial Partners - Field \u0026 Call Companion",
+  "description": "Central Indiana commercial B2B call outreach workspace with twice-daily 30-minute call sprints, 88-account playbook, territory exclusivity tracking, field capture, ROI calculator, and offline portfolio.",
+  "requestFramePermissions": [
+    "microphone",
+    "camera"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
