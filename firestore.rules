@@ -76,6 +76,7 @@ service cloud.firestore {
           'decisionMaker', 'phone', 'email', 'auditFinding', 'estimatedDealValue',
           'stage', 'mood', 'proficiency',
           'gmailThreadId', 'lastMessageId', 'threadSubject', 'threadStartedAt', 'lastEmailSentAt', 'emailCount',
+          'notes', 'notesSyncedAt',
           'completedStages', 'stageNotes', 'stageTimestamps',
           'isCustomLead', 'exportedToCRM', 'ownerUid', 'updatedAt'
         ]) &&
@@ -106,6 +107,8 @@ service cloud.firestore {
         isOptionalString(data, 'threadStartedAt', 64) &&
         isOptionalString(data, 'lastEmailSentAt', 64) &&
         isOptionalNumber(data, 'emailCount') &&
+        isOptionalString(data, 'notes', 6000) &&
+        isOptionalString(data, 'notesSyncedAt', 64) &&
         (!( 'completedStages' in data ) || (data.completedStages is list && data.completedStages.size() <= 10)) &&
         (!( 'stageNotes' in data ) || data.stageNotes is map) &&
         (!( 'stageTimestamps' in data ) || data.stageTimestamps is map) &&
@@ -281,6 +284,7 @@ service cloud.firestore {
               'decisionMaker', 'phone', 'email', 'auditFinding', 'estimatedDealValue',
               'stage', 'mood', 'proficiency', 'county', 'vertical',
               'gmailThreadId', 'lastMessageId', 'threadSubject', 'threadStartedAt', 'lastEmailSentAt', 'emailCount',
+              'notes', 'notesSyncedAt',
               'completedStages', 'stageNotes', 'stageTimestamps', 'exportedToCRM', 'updatedAt'
             ])
           )
@@ -346,12 +350,12 @@ service cloud.firestore {
       allow delete: if isVerifiedUser() && isValidId(slotId) && isAdmin();
     }
 
-    // 5. Shared Training Module Videos (Team reads, Admin publishes https URLs)
+    // 5. Shared Training Module Videos (Allowlisted module get reads for verified team, Admin publishes https URLs)
     match /trainingModules/{moduleId} {
       allow get: if isVerifiedUser() && isValidId(moduleId) && (
-        isAdmin() || existing().moduleId == moduleId
+        isAdmin() || moduleId in ['mod-live-calls', 'mod-territories', 'mod-field-roi']
       );
-      allow list: if isVerifiedUser() && existing().moduleId is string;
+      allow list: if isVerifiedUser() && isBootstrappedAdmin();
       allow create: if isVerifiedUser() && isValidId(moduleId) &&
         isValidTrainingModule(incoming()) &&
         incoming().updatedByUid == request.auth.uid &&

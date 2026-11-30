@@ -253,7 +253,7 @@ export const HERITAGE_TRAINING_MODULES: TrainingModuleDefinition[] = [
         heading: '4. Adding New Field Prospects Straight to Your Call Queue',
         screenCue: '[SCREEN CUE: Fill Add New Prospect form on right side of ROI tab, click Save & Call]',
         spokenText:
-          'Spot a commercial truck or referral while driving between appointments? Drop their company name, contact, phone, email, county, and trade into Add New Prospect right on the ROI tab. Tap Save and Call to place them at the top of your Calls queue immediately.',
+          'Spot a commercial truck or referral while driving between appointments? Drop their company name, contact, phone, email, county, and trade into Add New Prospect inside Portfolio under ROI & Intake. Tap Save and Call to place them at the top of your Calls queue immediately.',
       },
     ],
     steps: [
@@ -273,13 +273,13 @@ export const HERITAGE_TRAINING_MODULES: TrainingModuleDefinition[] = [
         id: 'step-field-3',
         label: 'Model a Published Rates scenario live in the ROI Calculator',
         detail: 'Compare 30-Day Proof Pilot ($1,250 + $200/meeting) against Commercial Growth ($2,200 flat).',
-        practiceTab: 'roi',
+        practiceTab: 'portfolio',
       },
       {
         id: 'step-field-4',
         label: 'Add a new field prospect and verify it syncs into the Calls queue',
         detail: 'Capture referral or truck-wrap leads in under 20 seconds from your phone.',
-        practiceTab: 'roi',
+        practiceTab: 'portfolio',
       },
     ],
     quiz: [

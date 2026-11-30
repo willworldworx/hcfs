@@ -17,7 +17,10 @@ export const ADMIN_EMAIL = 'webwilla@gmail.com';
 export const GMAIL_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
   'https://www.googleapis.com/auth/gmail.readonly',
+  'https://www.googleapis.com/auth/calendar.events',
 ] as const;
+
+export const WORKSPACE_SCOPES = GMAIL_SCOPES;
 
 // Primary Firebase app (Firestore + Team Sign-In)
 const app = initializeApp(firebaseConfig);

@@ -1,3 +1,8 @@
+import {
+  buildIcsCalendarPayload,
+  type ScheduledMeetingInvite,
+} from './googleCalendar';
+
 export interface GmailThreadInfo {
   threadId: string;
   lastMessageId: string;
@@ -11,6 +16,8 @@ export interface SendThreadedEmailParams {
   body: string;
   threadId?: string;
   lastMessageId?: string;
+  calendarInvite?: ScheduledMeetingInvite;
+  organizerEmail?: string | null;
 }
 
 export interface SendThreadedEmailResult {
@@ -27,6 +34,15 @@ function encodeBase64Url(input: string): string {
     binary += String.fromCharCode(bytes[i]);
   }
   return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function encodeBase64Standard(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
 }
 
 function sanitizeHeaderValue(value: string): string {
@@ -106,6 +122,7 @@ export async function findExistingThreadForProspect(
 /**
  * Sends a follow-up email via Gmail API. If threadId / lastMessageId exist,
  * sends as an RFC 2822 reply inside the exact same Gmail thread.
+ * When calendarInvite is provided, attaches an RFC-5545 invite.ics part directly in the thread.
  */
 export async function sendThreadedFollowUpEmail(
   params: SendThreadedEmailParams
@@ -123,7 +140,6 @@ export async function sendThreadedFollowUpEmail(
     `To: ${cleanTo}`,
     `Subject: ${headerSubject}`,
     'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset="UTF-8"',
   ];
 
   if (params.lastMessageId) {
@@ -132,7 +148,32 @@ export async function sendThreadedFollowUpEmail(
     lines.push(`References: ${cleanMsgId}`);
   }
 
-  lines.push('', cleanBody);
+  if (params.calendarInvite) {
+    const boundary = `hcp_invite_${Date.now().toString(36)}`;
+    const icsPayload = buildIcsCalendarPayload(params.calendarInvite, params.organizerEmail);
+    const icsBase64 = encodeBase64Standard(icsPayload);
+
+    lines.push(`Content-Type: multipart/mixed; boundary="${boundary}"`);
+    lines.push('');
+    lines.push(`--${boundary}`);
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push('Content-Transfer-Encoding: 8bit');
+    lines.push('');
+    lines.push(cleanBody);
+    lines.push('');
+    lines.push(`--${boundary}`);
+    lines.push('Content-Type: text/calendar; charset="UTF-8"; method=REQUEST; name="invite.ics"');
+    lines.push('Content-Disposition: attachment; filename="invite.ics"');
+    lines.push('Content-Transfer-Encoding: base64');
+    lines.push('');
+    lines.push(icsBase64);
+    lines.push('');
+    lines.push(`--${boundary}--`);
+  } else {
+    lines.push('Content-Type: text/plain; charset="UTF-8"');
+    lines.push('');
+    lines.push(cleanBody);
+  }
 
   const raw = encodeBase64Url(lines.join('\r\n'));
 

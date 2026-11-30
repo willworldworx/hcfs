@@ -8,9 +8,24 @@
     --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
   }
 
+  .dark {
+    --font-body: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    --font-serif: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+    color-scheme: dark;
+  }
+
   body {
     font-family: var(--font-body);
     margin: 0;
+  }
+
+  .dark body {
+    background-color: #070707;
+    background-image:
+      linear-gradient(to right, rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+      linear-gradient(to bottom, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 24px 24px;
+    background-attachment: fixed;
   }
 
   h1,
@@ -18,6 +33,13 @@
   h3,
   .font-editorial {
     font-family: var(--font-serif);
+  }
+
+  .dark h1,
+  .dark h2,
+  .dark h3,
+  .dark .font-editorial {
+    letter-spacing: -0.025em;
   }
 
   .font-mono-tabular {
@@ -28,6 +50,24 @@
   .tabular-nums {
     font-variant-numeric: tabular-nums;
   }
+}
+
+.dark ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.dark ::-webkit-scrollbar-track {
+  background: #070707;
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border: 1px solid #3f3f46;
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: #52525b;
 }
 
 .no-scrollbar::-webkit-scrollbar {

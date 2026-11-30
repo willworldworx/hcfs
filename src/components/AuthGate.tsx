@@ -19,17 +19,17 @@ export const AuthGate: React.FC<AuthGateProps> = ({
   onSignOut,
 }) => {
   return (
-    <div className="min-h-screen bg-[#FAF8F8] dark:bg-[#110D0D] text-[#171512] dark:text-neutral-100 flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-2xl overflow-hidden shadow-xl">
-        {/* Broadsheet Crimson Masthead */}
-        <div className="bg-[#991B1B] dark:bg-[#7F1D1D] text-white px-6 py-6 border-b-4 border-[#B91C1C]">
-          <div className="text-[11px] uppercase tracking-[0.18em] text-red-100 font-semibold">
+    <div className="min-h-screen bg-[#FAF8F8] dark:bg-transparent text-[#171512] dark:text-zinc-100 flex items-center justify-center p-4">
+      <div className="w-full max-w-md bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-700 rounded-2xl dark:rounded-xs overflow-hidden shadow-xl">
+        {/* Broadsheet Crimson Masthead (Light) / Machined Black Plate (Dark) */}
+        <div className="bg-[#991B1B] dark:bg-[#090909] text-white px-6 py-6 border-b-4 border-[#B91C1C] dark:border-b-2 dark:border-white">
+          <div className="text-[11px] uppercase tracking-[0.18em] text-red-100 dark:text-zinc-400 font-semibold dark:font-mono-tabular">
             Central Indiana B2B Operations
           </div>
           <h1 className="font-editorial text-2xl font-black tracking-tight mt-1 leading-tight">
             Heritage Commercial Partners
           </h1>
-          <p className="text-xs text-red-100/90 mt-1.5 leading-relaxed">
+          <p className="text-xs text-red-100/90 dark:text-zinc-400 mt-1.5 leading-relaxed">
             Field &amp; Call Companion for verified call transcription, territory exclusivity, same-thread follow-ups, and team training.
           </p>
         </div>
@@ -37,8 +37,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
         <div className="p-6 space-y-5">
           {mode === 'loading' && (
             <div className="py-8 text-center space-y-2">
-              <div className="w-6 h-6 border-2 border-[#B91C1C] border-t-transparent rounded-full animate-spin mx-auto" />
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              <div className="w-6 h-6 border-2 border-[#B91C1C] dark:border-white border-t-transparent dark:border-t-transparent rounded-full animate-spin mx-auto" />
+              <p className="text-xs text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular">
                 Checking team session...
               </p>
             </div>
@@ -47,16 +47,16 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {mode === 'signin' && (
             <>
               <div className="space-y-1.5">
-                <h2 className="font-editorial text-lg font-bold text-neutral-900 dark:text-neutral-100">
+                <h2 className="font-editorial text-lg font-bold text-neutral-900 dark:text-white">
                   Team Member Sign-In
                 </h2>
-                <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                <p className="text-xs text-neutral-600 dark:text-zinc-400 leading-relaxed">
                   Sign in with your assigned Google account to sync your 88-account pipeline, transcribed calls, territory slots, and training certification across phone and computer.
                 </p>
               </div>
 
               {errorMessage && (
-                <div className="rounded-lg border border-red-300 dark:border-red-900/70 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-300">
+                <div className="rounded-lg dark:rounded-xs border border-red-300 dark:border-zinc-600 bg-red-50 dark:bg-[#141414] px-3.5 py-2.5 text-xs text-red-800 dark:text-zinc-200">
                   {errorMessage}
                 </div>
               )}
@@ -66,7 +66,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 type="button"
                 disabled={isSigningIn}
                 onClick={onSignIn}
-                className="w-full min-h-[46px] px-4 py-2.5 rounded-lg bg-white hover:bg-neutral-50 text-[#1F1F1F] border border-[#747775] shadow-xs font-sans text-sm font-semibold inline-flex items-center justify-center gap-3 cursor-pointer transition-colors disabled:opacity-60"
+                className="w-full min-h-[46px] px-4 py-2.5 rounded-lg dark:rounded-xs bg-white hover:bg-neutral-50 dark:hover:bg-zinc-200 text-[#1F1F1F] border border-[#747775] dark:border-white shadow-xs font-sans text-sm font-semibold inline-flex items-center justify-center gap-3 cursor-pointer transition-colors disabled:opacity-60"
               >
                 <svg
                   version="1.1"
@@ -96,8 +96,8 @@ export const AuthGate: React.FC<AuthGateProps> = ({
                 <span>{isSigningIn ? 'Signing in...' : 'Sign in with Google'}</span>
               </button>
 
-              <div className="pt-3 border-t border-neutral-200 dark:border-neutral-800 flex items-start gap-2 text-[11px] text-neutral-500 dark:text-neutral-400">
-                <ShieldCheck className="w-4 h-4 text-[#B91C1C] dark:text-red-400 shrink-0 mt-0.5" />
+              <div className="pt-3 border-t border-neutral-200 dark:border-zinc-800 flex items-start gap-2 text-[11px] text-neutral-500 dark:text-zinc-400">
+                <ShieldCheck className="w-4 h-4 text-[#B91C1C] dark:text-white shrink-0 mt-0.5" />
                 <span>
                   Restricted to authorized Heritage Commercial Partners team seats. Admins can assign or add new team seats inside the Team tab.
                 </span>
@@ -108,19 +108,19 @@ export const AuthGate: React.FC<AuthGateProps> = ({
           {mode === 'unauthorized' && (
             <div className="space-y-4">
               <div className="flex items-start gap-3">
-                <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+                <AlertTriangle className="w-5 h-5 text-amber-500 dark:text-white shrink-0 mt-0.5" />
                 <div className="space-y-1">
-                  <h2 className="font-editorial text-base font-bold text-neutral-900 dark:text-neutral-100">
+                  <h2 className="font-editorial text-base font-bold text-neutral-900 dark:text-white">
                     Seat Assignment Required
                   </h2>
-                  <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                  <p className="text-xs text-neutral-600 dark:text-zinc-400 leading-relaxed">
                     You signed in as{' '}
-                    <strong className="text-neutral-900 dark:text-neutral-100">
+                    <strong className="text-neutral-900 dark:text-white">
                       {userEmail}
                     </strong>
                     , which is not yet assigned to an active team seat.
                   </p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                  <p className="text-xs text-neutral-500 dark:text-zinc-400 leading-relaxed">
                     Ask your Heritage Commercial Partners admin to assign your Google email to one of the team seats in the <strong>Team &amp; Access</strong> tab, then sign in again.
                   </p>
                 </div>
@@ -129,7 +129,7 @@ export const AuthGate: React.FC<AuthGateProps> = ({
               <button
                 type="button"
                 onClick={onSignOut}
-                className="w-full min-h-[42px] px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
+                className="w-full min-h-[42px] px-4 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors"
               >
                 <LogOut className="w-4 h-4" />
                 Sign Out &amp; Switch Account
@@ -166,19 +166,19 @@ export class AppErrorBoundary extends React.Component<
   render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#110D0D] text-neutral-100 flex items-center justify-center p-6">
-          <div className="max-w-lg w-full bg-[#181212] border border-red-900/60 rounded-xl p-6 space-y-4">
-            <div className="flex items-center gap-2 text-red-400">
+        <div className="min-h-screen bg-[#FAF8F8] dark:bg-[#070707] text-[#171512] dark:text-zinc-100 flex items-center justify-center p-6">
+          <div className="max-w-lg w-full bg-white dark:bg-[#0E0E0E] border border-red-200 dark:border-zinc-700 rounded-xl dark:rounded-xs p-6 space-y-4">
+            <div className="flex items-center gap-2 text-[#B91C1C] dark:text-white">
               <AlertTriangle className="w-5 h-5" />
               <h2 className="font-editorial text-lg font-bold">Workspace Notice</h2>
             </div>
-            <p className="text-xs text-neutral-300 leading-relaxed break-words">
+            <p className="text-xs text-neutral-600 dark:text-zinc-300 leading-relaxed break-words">
               {this.state.message}
             </p>
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold cursor-pointer"
+              className="px-4 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold cursor-pointer"
             >
               Reload Companion
             </button>

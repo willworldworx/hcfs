@@ -3,11 +3,11 @@ import {
   AlertTriangle,
   Ban,
   Bell,
-  Check,
+  Calendar,
   CheckCircle2,
   ChevronRight,
-  Clock,
   Copy,
+  Download,
   ExternalLink,
   FileAudio,
   Link2,
@@ -19,7 +19,6 @@ import {
   PhoneCall,
   PhoneOff,
   RefreshCw,
-  RotateCcw,
   Search,
   Send,
   ShieldCheck,
@@ -50,11 +49,23 @@ import {
   STAGE_SCRIPTS,
 } from '../data/scriptsAndSeeds';
 import { CallSprintBanner } from './CallSprintBanner';
+import { CallingScriptHelper } from './CallingScriptHelper';
+import { CallLogDetailPanel } from './CallLogDetailPanel';
+import { SprintPerformanceDashboard } from './SprintPerformanceDashboard';
+import { CrmExportModal } from './CrmExportModal';
+import { FollowUpTemplateLibrary } from './FollowUpTemplateLibrary';
+import { MeetingSchedulerPanel } from './MeetingSchedulerPanel';
+import type { FollowUpTemplateCategory } from '../data/followUpEmailTemplates';
 import { getFirebaseIdToken, getGmailAccessToken } from '../lib/firebase';
 import {
   findExistingThreadForProspect,
   sendThreadedFollowUpEmail,
 } from '../lib/gmailThread';
+import {
+  formatMeetingDateRange,
+  upsertInviteIntoEmailBody,
+  type ScheduledMeetingInvite,
+} from '../lib/googleCalendar';
 
 export interface ApprovedIntakeApplication {
   accountCrmId: string;
@@ -92,6 +103,7 @@ interface CallsWorkspaceProps {
   callLogs: CallLog[];
   sprints: CallSprintBlock[];
   activeSprintId: 'morning' | 'afternoon';
+  darkMode: boolean;
   initialSearchQuery?: string;
   latestCaptureMinutes: number;
   connectedGmailEmail: string | null;
@@ -131,11 +143,14 @@ interface CallsWorkspaceProps {
       body?: string;
     }
   ) => void;
+  onUpdateCallLogSummary: (logId: string, extractedSummary: string) => Promise<void>;
   onUpdateAccountProfile: (
     crmId: string,
     updates: Partial<Pick<AuditedAccount, 'stage' | 'mood' | 'proficiency' | 'email'>>
   ) => void;
+  onSyncAccountNotes: (crmId: string, notes: string) => Promise<void>;
   onNotify: (message: string) => void;
+  onMarkAccountsExported?: (crmIds: string[]) => void;
   onQuickReserveCountySlot: (
     county: string,
     trade: string,
@@ -170,6 +185,7 @@ interface PendingApprovalSession {
   issueHeadline: string;
   followUpSubject: string;
   followUpBody: string;
+  scheduledInvite?: ScheduledMeetingInvite | null;
   // Per-field routing checkboxes
   applyDecisionMaker: boolean;
   applyPhone: boolean;
@@ -220,18 +236,32 @@ function stripEmDashes(text: string): string {
   return text.replaceAll('—', ', ').replaceAll('–', '-');
 }
 
+function defaultTemplateCategoryForStage(stage: SalesStage): FollowUpTemplateCategory {
+  switch (stage) {
+    case 'proofPilotPitch':
+    case 'followUp':
+      return 'Budget Discussion';
+    case 'onboarding':
+      return 'Site Visit Scheduled';
+    case 'initialContact':
+    case 'discovery':
+    default:
+      return 'Initial Outreach';
+  }
+}
+
 function trackToneClass(trackKey: TrackKey): string {
   switch (trackKey) {
     case 'A':
-      return 'text-emerald-700 dark:text-emerald-400';
+      return 'text-emerald-700 dark:text-white';
     case 'B':
-      return 'text-[#B91C1C] dark:text-red-400';
+      return 'text-[#B91C1C] dark:text-zinc-200';
     case 'C':
-      return 'text-amber-700 dark:text-amber-400';
+      return 'text-amber-700 dark:text-zinc-300';
     case 'D':
-      return 'text-neutral-600 dark:text-neutral-400';
+      return 'text-neutral-600 dark:text-zinc-400';
     case 'X':
-      return 'text-rose-700 dark:text-rose-400';
+      return 'text-rose-700 dark:text-zinc-500';
   }
 }
 
@@ -256,6 +286,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
   callLogs,
   sprints,
   activeSprintId,
+  darkMode,
   initialSearchQuery,
   latestCaptureMinutes,
   connectedGmailEmail,
@@ -276,15 +307,23 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
   onApplyApprovedIntake,
   onSaveAccountThread,
   onMarkFollowUpShared,
+  onUpdateCallLogSummary,
   onUpdateAccountProfile,
+  onSyncAccountNotes,
   onNotify,
+  onMarkAccountsExported,
 }) => {
-  const [subView, setSubView] = useState<'queue' | 'logs'>('queue');
+  const [subView, setSubView] = useState<'queue' | 'logs' | 'analytics'>('queue');
+  const [crmExportOpen, setCrmExportOpen] = useState(false);
+  const [selectedCallLogId, setSelectedCallLogId] = useState<string>('');
   const [search, setSearch] = useState(initialSearchQuery ?? '');
   const [trackFilter, setTrackFilter] = useState<'ALL' | TrackKey>('ALL');
   const [tierFilter, setTierFilter] = useState<string>('ALL');
   const [selectedCrmId, setSelectedCrmId] = useState<string>(accounts[0]?.crmId ?? '');
   const [stageNoteDraft, setStageNoteDraft] = useState('');
+  const [accountNotesDraft, setAccountNotesDraft] = useState('');
+  const [syncingNotesCrmIds, setSyncingNotesCrmIds] = useState<Record<string, boolean>>({});
+  const [syncedNotesCrmIds, setSyncedNotesCrmIds] = useState<Record<string, boolean>>({});
   const [showMessageHelper, setShowMessageHelper] = useState(false);
 
   // Active live call state
@@ -293,7 +332,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
   const [activeCallSec, setActiveCallSec] = useState(0);
   const [activeCallStartedAt, setActiveCallStartedAt] = useState<string>('');
   const [activeCallSprintId, setActiveCallSprintId] = useState<'morning' | 'afternoon'>('morning');
-  const [checkedPoints, setCheckedPoints] = useState<Record<number, boolean>>({});
+  const [checkedPoints, setCheckedPoints] = useState<Record<string, boolean>>({});
   const [callDebriefNote, setCallDebriefNote] = useState('');
   const [callOutcome, setCallOutcome] = useState<CallLog['outcome']>('connected');
   const [markSlotPendingOnEnd, setMarkSlotPendingOnEnd] = useState(false);
@@ -324,6 +363,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
   const [shareMood, setShareMood] = useState<ClientMood>('busy');
   const [shareProficiency, setShareProficiency] = useState<WorkProficiency>('fieldOwnerSimple');
   const [shareTextDraft, setShareTextDraft] = useState('');
+  const [shareScheduledInvite, setShareScheduledInvite] = useState<ScheduledMeetingInvite | null>(null);
   const [resolvedThread, setResolvedThread] = useState<{
     threadId: string;
     lastMessageId: string;
@@ -340,11 +380,25 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
   useEffect(() => {
     if (initialSearchQuery) {
+      const q = initialSearchQuery.trim().toLowerCase();
+      setTrackFilter('ALL');
+      setTierFilter('ALL');
       setSearch(initialSearchQuery);
       setSubView('queue');
+      const exactMatch =
+        accounts.find((a) => a.company.toLowerCase() === q) ??
+        accounts.find(
+          (a) =>
+            a.company.toLowerCase().includes(q) ||
+            a.county.toLowerCase() === q ||
+            a.location.toLowerCase().includes(q)
+        );
+      if (exactMatch) {
+        setSelectedCrmId(exactMatch.crmId);
+      }
       onClearInitialSearch?.();
     }
-  }, [initialSearchQuery, onClearInitialSearch]);
+  }, [initialSearchQuery, accounts, onClearInitialSearch]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
@@ -579,7 +633,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     });
   };
 
-  const startLiveCall = (acc: AuditedAccount) => {
+  const startLiveCall = (acc: AuditedAccount, overrideStage?: SalesStage) => {
     if (acc.trackKey === 'X') {
       onNotify('Flagged out-of-territory account (Arizona). Do not dial.');
       return;
@@ -587,7 +641,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     const runningSprintId = onEnsureSprintRunningOnCall();
     setActiveCallSprintId(runningSprintId);
     setActiveCallAccount(acc);
-    setActiveCallStage(acc.stage);
+    setActiveCallStage(overrideStage ?? acc.stage);
     setActiveCallSec(0);
     setActiveCallStartedAt(new Date().toISOString());
     setCheckedPoints({});
@@ -977,6 +1031,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     const updatedAcc: AuditedAccount = { ...acc, ...accountUpdates };
 
     setPendingApproval(null);
+    setSelectedCallLogId(newLogId);
     setSubView('logs');
 
     if (openGmailComposerAfter) {
@@ -987,7 +1042,8 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
         finalSubject,
         finalBody,
         p.mood,
-        p.proficiency
+        p.proficiency,
+        p.scheduledInvite ?? null
       );
     }
   };
@@ -1043,13 +1099,15 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     subjectValue: string,
     bodyValue: string,
     moodValue: ClientMood,
-    profValue: WorkProficiency
+    profValue: WorkProficiency,
+    scheduledInvite?: ScheduledMeetingInvite | null
   ) => {
     const cleanEmail = emailValue && emailValue.includes('@') ? emailValue : '';
     setShareModalLogId(logId);
     setShareToEmail(cleanEmail);
     setShareSubject(acc?.threadSubject || stripEmDashes(subjectValue));
     setShareTextDraft(stripEmDashes(bodyValue));
+    setShareScheduledInvite(scheduledInvite ?? null);
     setShareMood(moodValue);
     setShareProficiency(profValue);
     setSendEmailError(null);
@@ -1110,16 +1168,20 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     if (!resolvedThread && !acc?.threadSubject) {
       setShareSubject(stripEmDashes(generated.subject));
     }
-    setShareTextDraft(stripEmDashes(generated.body));
+    const nextBody = shareScheduledInvite
+      ? upsertInviteIntoEmailBody(generated.body, shareScheduledInvite)
+      : generated.body;
+    setShareTextDraft(stripEmDashes(nextBody));
   };
 
-  const handleConnectGmailFromComposer = async () => {
+  const handleConnectGmailFromComposer = async (): Promise<string | null> => {
     setSendEmailError(null);
     const token = await onConnectGmail();
     if (token && shareModalLog) {
       const acc = accounts.find((a) => a.crmId === shareModalLog.accountCrmId);
       await resolveExistingThreadIfConnected(acc, shareToEmail);
     }
+    return token;
   };
 
   const handleConfirmedGmailSend = async () => {
@@ -1156,6 +1218,8 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
         body: stripEmDashes(shareTextDraft),
         threadId: threadId || undefined,
         lastMessageId: lastMessageId || undefined,
+        calendarInvite: shareScheduledInvite ?? undefined,
+        organizerEmail: connectedGmailEmail,
       });
 
       const sentAtIso = new Date().toISOString();
@@ -1176,11 +1240,16 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
       });
 
       onNotify(
-        threadId
-          ? `Sent follow-up inside existing Gmail thread for ${shareModalLog.company}.`
-          : `Sent & locked new Gmail thread for ${shareModalLog.company}.`
+        shareScheduledInvite
+          ? threadId
+            ? `Sent follow-up + calendar invite inside existing Gmail thread for ${shareModalLog.company}.`
+            : `Sent follow-up + calendar invite & locked Gmail thread for ${shareModalLog.company}.`
+          : threadId
+            ? `Sent follow-up inside existing Gmail thread for ${shareModalLog.company}.`
+            : `Sent & locked new Gmail thread for ${shareModalLog.company}.`
       );
       setConfirmSendOpen(false);
+      setShareScheduledInvite(null);
       setShareModalLogId(null);
     } catch (err) {
       setConfirmSendOpen(false);
@@ -1199,18 +1268,61 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     }
   };
 
-  const fillScript = (raw: string, acc: AuditedAccount) => {
-    const cleanContact =
-      acc.decisionMaker && !acc.decisionMaker.toLowerCase().includes('verify')
-        ? acc.decisionMaker.split(/[;(]/)[0].trim()
-        : 'there';
-    return raw
-      .replaceAll('[Contact Name]', cleanContact)
-      .replaceAll('[Company Name]', acc.company)
-      .replaceAll('[County]', acc.county)
-      .replaceAll('[Trade]', acc.vertical)
-      .replaceAll('[Audit Finding]', acc.auditFinding)
-      .replaceAll('[Estimated Capture Minutes]', String(latestCaptureMinutes));
+  useEffect(() => {
+    setAccountNotesDraft(selectedAccount?.notes ?? '');
+  }, [selectedAccount?.crmId, selectedAccount?.notes]);
+
+  const triggerBackgroundNotesSync = (
+    account: AuditedAccount,
+    rawNotes: string,
+    sourceLabel = 'call notes'
+  ) => {
+    const crmId = account.crmId;
+    const trimmed = stripEmDashes(rawNotes).trim().slice(0, 6000);
+    setSyncingNotesCrmIds((prev) => ({ ...prev, [crmId]: true }));
+    setSyncedNotesCrmIds((prev) => ({ ...prev, [crmId]: false }));
+
+    // Launch non-blocking background sync to Firestore account 'notes' field
+    void onSyncAccountNotes(crmId, trimmed)
+      .then(() => {
+        setSyncedNotesCrmIds((prev) => ({ ...prev, [crmId]: true }));
+        onNotify(`Synced ${sourceLabel} to ${account.company} database record.`);
+        window.setTimeout(() => {
+          setSyncedNotesCrmIds((prev) => ({ ...prev, [crmId]: false }));
+        }, 2600);
+      })
+      .catch(() => {
+        onNotify(`Could not sync notes for ${account.company}. Please retry.`);
+      })
+      .finally(() => {
+        setSyncingNotesCrmIds((prev) => ({ ...prev, [crmId]: false }));
+      });
+  };
+
+  const pullLatestCallNotesForSelected = () => {
+    if (!selectedAccount) return;
+    const matchingLogs = callLogs.filter((l) => l.accountCrmId === selectedAccount.crmId);
+    const latestLog = matchingLogs[0];
+    const segments: string[] = [];
+    if (stageNoteDraft.trim()) {
+      segments.push(stageNoteDraft.trim());
+    }
+    if (latestLog?.extractedSummary?.trim()) {
+      segments.push(latestLog.extractedSummary.trim());
+    } else if (latestLog?.transcript?.trim()) {
+      segments.push(latestLog.transcript.trim());
+    }
+    const existingText = accountNotesDraft.trim();
+    const pulled = segments.join('\n\n');
+    if (!pulled) {
+      onNotify('No recent call log or stage note found to pull for this account.');
+      return;
+    }
+    const merged = existingText && !existingText.includes(pulled)
+      ? `${existingText}\n\n${pulled}`
+      : pulled;
+    setAccountNotesDraft(merged.slice(0, 6000));
+    onNotify('Pulled latest call notes into editor. Click Sync Notes to push to database.');
   };
 
   const getStagesForAccount = (acc: AuditedAccount) => {
@@ -1254,44 +1366,60 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
     ? accounts.find((a) => a.crmId === shareModalLog.accountCrmId)
     : undefined;
 
+  const selectedCallLog =
+    callLogs.find((l) => l.id === selectedCallLogId) ?? callLogs[0] ?? null;
+  const selectedCallLogAccount = selectedCallLog
+    ? accounts.find((a) => a.crmId === selectedCallLog.accountCrmId)
+    : undefined;
+
   return (
     <div className="space-y-5">
-      {/* Page Header & Clean Metrics Strip */}
-      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
-        <div>
-          <h1 className="font-editorial text-2xl sm:text-3xl font-black tracking-tight text-neutral-900 dark:text-white">
-            Calls &amp; 88-Account Outreach
-          </h1>
-          <p className="text-sm text-neutral-600 dark:text-neutral-400 mt-0.5">
-            Every live call auto-records for verified transcription, routes spoken intake fields for approval, and locks follow-ups to the same Gmail thread.
-          </p>
-        </div>
+      {/* Sub-View Switcher & One-Click Partner CRM Export */}
+      <div className="flex flex-wrap items-center justify-between gap-2 max-w-full">
+        <div className="inline-flex items-center p-1 bg-neutral-100 dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-lg dark:rounded-xs max-w-full overflow-x-auto no-scrollbar">
+            <button
+              type="button"
+              onClick={() => setSubView('queue')}
+              className={`px-3.5 py-1.5 rounded-md dark:rounded-xs text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                subView === 'queue'
+                  ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black shadow-xs'
+                  : 'text-neutral-600 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white'
+              }`}
+            >
+              Call Queue ({outreachStats.activeTotal})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView('logs')}
+              className={`px-3.5 py-1.5 rounded-md dark:rounded-xs text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                subView === 'logs'
+                  ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black shadow-xs'
+                  : 'text-neutral-600 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white'
+              }`}
+            >
+              Call Logs &amp; 15m Threads ({callLogs.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubView('analytics')}
+              className={`px-3.5 py-1.5 rounded-md dark:rounded-xs text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                subView === 'analytics'
+                  ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black shadow-xs'
+                  : 'text-neutral-600 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white'
+              }`}
+            >
+              Sprint Analytics (30d)
+            </button>
+          </div>
 
-        {/* Segmented Sub-View Switcher */}
-        <div className="inline-flex items-center p-1 bg-neutral-100 dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-lg self-start sm:self-auto">
           <button
             type="button"
-            onClick={() => setSubView('queue')}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-              subView === 'queue'
-                ? 'bg-[#B91C1C] text-white shadow-xs'
-                : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
-            }`}
+            onClick={() => setCrmExportOpen(true)}
+            className="min-h-[38px] px-3.5 py-1.5 rounded-lg dark:rounded-xs border border-red-200 dark:border-zinc-700 bg-white dark:bg-[#0E0E0E] text-xs font-semibold text-[#B91C1C] dark:text-white hover:bg-red-50/70 dark:hover:bg-zinc-900 dark:hover:border-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
           >
-            Call Queue ({outreachStats.activeTotal})
+            <Download className="w-3.5 h-3.5" />
+            <span>CRM CSV Export</span>
           </button>
-          <button
-            type="button"
-            onClick={() => setSubView('logs')}
-            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
-              subView === 'logs'
-                ? 'bg-[#B91C1C] text-white shadow-xs'
-                : 'text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
-            }`}
-          >
-            Call Logs &amp; 15m Threads ({callLogs.length})
-          </button>
-        </div>
       </div>
 
       {/* Twice-Daily 30-Minute Call Sprint Timeline */}
@@ -1308,32 +1436,40 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
       {/* Quiet Pipeline Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-        <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl px-4 py-3">
-          <div className="text-xs text-neutral-500 dark:text-neutral-400">Accounts Worked</div>
+        <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs px-4 py-3">
+          <div className="text-xs text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:text-[10px]">
+            Accounts Worked
+          </div>
           <div className="text-xl font-bold font-mono-tabular text-neutral-900 dark:text-white mt-0.5">
             {outreachStats.started}{' '}
-            <span className="text-xs font-normal text-neutral-500">/ {outreachStats.activeTotal}</span>
+            <span className="text-xs font-normal text-neutral-500 dark:text-zinc-500">/ {outreachStats.activeTotal}</span>
           </div>
         </div>
-        <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl px-4 py-3">
-          <div className="text-xs text-neutral-500 dark:text-neutral-400">Stages Completed</div>
+        <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs px-4 py-3">
+          <div className="text-xs text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:text-[10px]">
+            Stages Completed
+          </div>
           <div className="text-xl font-bold font-mono-tabular text-neutral-900 dark:text-white mt-0.5">
             {outreachStats.stagesDone}{' '}
-            <span className="text-xs font-normal text-neutral-500">
+            <span className="text-xs font-normal text-neutral-500 dark:text-zinc-500">
               / {outreachStats.activeTotal * 5}
             </span>
           </div>
         </div>
-        <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl px-4 py-3">
-          <div className="text-xs text-neutral-500 dark:text-neutral-400">Pre-Build Closed</div>
-          <div className="text-xl font-bold font-mono-tabular text-emerald-700 dark:text-emerald-400 mt-0.5">
+        <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs px-4 py-3">
+          <div className="text-xs text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:text-[10px]">
+            Pre-Build Closed
+          </div>
+          <div className="text-xl font-bold font-mono-tabular text-emerald-700 dark:text-white mt-0.5">
             ${outreachStats.preBuildPipeline.toLocaleString()}{' '}
-            <span className="text-xs font-normal text-neutral-500">of $22,150</span>
+            <span className="text-xs font-normal text-neutral-500 dark:text-zinc-500">of $22,150</span>
           </div>
         </div>
-        <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl px-4 py-3">
-          <div className="text-xs text-neutral-500 dark:text-neutral-400">15-Min Follow-Ups Due</div>
-          <div className="text-xl font-bold font-mono-tabular text-[#B91C1C] dark:text-red-400 mt-0.5">
+        <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs px-4 py-3">
+          <div className="text-xs text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:text-[10px]">
+            15-Min Follow-Ups Due
+          </div>
+          <div className="text-xl font-bold font-mono-tabular text-[#B91C1C] dark:text-white mt-0.5">
             {outreachStats.pendingFollowUps}
           </div>
         </div>
@@ -1342,23 +1478,23 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
       {subView === 'queue' ? (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Left Column: Search, Filters & 88-Account Queue */}
-          <div className="lg:col-span-5 bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl overflow-hidden flex flex-col">
-            <div className="p-3.5 space-y-2.5 border-b border-red-100 dark:border-neutral-800">
+          <div className="lg:col-span-5 bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs overflow-hidden flex flex-col">
+            <div className="p-3.5 space-y-2.5 border-b border-red-100 dark:border-zinc-800">
               <div className="relative">
-                <Search className="w-4 h-4 text-neutral-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                <Search className="w-4 h-4 text-neutral-400 dark:text-zinc-500 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   type="text"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
                   placeholder="Search company, county, trade, decision maker..."
-                  className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] pl-9 pr-8 py-2 text-xs text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-red-500"
+                  className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] pl-9 pr-8 py-2 text-xs text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                 />
                 {search && (
                   <button
                     type="button"
                     onClick={() => setSearch('')}
                     aria-label="Clear search"
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 cursor-pointer"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-700 dark:hover:text-white cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -1381,10 +1517,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     key={key}
                     type="button"
                     onClick={() => setTrackFilter(key)}
-                    className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1.5 rounded-md dark:rounded-xs text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       trackFilter === key
-                        ? 'bg-[#B91C1C] text-white'
-                        : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white'
+                        ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black'
+                        : 'bg-neutral-100 dark:bg-[#141414] text-neutral-600 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white'
                     }`}
                   >
                     {label}
@@ -1399,10 +1535,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     key={tier}
                     type="button"
                     onClick={() => setTierFilter(tier)}
-                    className={`px-2.5 py-1 rounded-md text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                    className={`px-2.5 py-1 rounded-md dark:rounded-xs text-[11px] font-medium whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                       tierFilter === tier
-                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
-                        : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-900'
+                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-black dark:font-semibold'
+                        : 'text-neutral-600 dark:text-zinc-400 hover:bg-neutral-100 dark:hover:bg-[#141414] dark:hover:text-white'
                     }`}
                   >
                     {tier === 'ALL' ? 'All Tiers' : tier}
@@ -1411,7 +1547,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
               </div>
             </div>
 
-            <div className="px-3.5 py-2 border-b border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-[11px] text-neutral-500 dark:text-neutral-400">
+            <div className="px-3.5 py-2 border-b border-neutral-100 dark:border-zinc-800/80 flex items-center justify-between text-[11px] text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular">
               <span>
                 Showing {filteredAccounts.length} of {accounts.length} accounts
               </span>
@@ -1419,9 +1555,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
             </div>
 
             {/* Scrollable Account Rows */}
-            <div className="divide-y divide-neutral-100 dark:divide-neutral-800/80 max-h-[560px] lg:max-h-[640px] overflow-y-auto">
+            <div className="divide-y divide-neutral-100 dark:divide-zinc-800/80 max-h-[560px] lg:max-h-[640px] overflow-y-auto">
               {filteredAccounts.length === 0 ? (
-                <div className="p-8 text-center text-sm text-neutral-500 dark:text-neutral-400">
+                <div className="p-8 text-center text-sm text-neutral-500 dark:text-zinc-400">
                   No accounts match this filter.
                 </div>
               ) : (
@@ -1439,29 +1575,29 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       }}
                       className={`w-full text-left px-3.5 py-3 transition-colors cursor-pointer ${
                         isSelected
-                          ? 'bg-red-50/80 dark:bg-red-950/35 border-l-2 border-[#B91C1C]'
-                          : 'hover:bg-neutral-50 dark:hover:bg-neutral-900/60'
+                          ? 'bg-red-50/80 dark:bg-[#171717] border-l-2 border-[#B91C1C] dark:border-white'
+                          : 'hover:bg-neutral-50 dark:hover:bg-[#141414]'
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0">
                           <div className="text-xs font-semibold text-neutral-900 dark:text-white truncate">
-                            <span className="font-mono-tabular text-neutral-400 mr-1.5">
+                            <span className="font-mono-tabular text-neutral-400 dark:text-zinc-500 mr-1.5">
                               #{acc.priority}
                             </span>
                             {acc.company}
                           </div>
-                          <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
+                          <div className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate mt-0.5">
                             {acc.vertical} · {acc.county} Co.
                             {acc.gmailThreadId && (
-                              <span className="ml-1.5 text-[#B91C1C] dark:text-red-400 font-semibold">
+                              <span className="ml-1.5 text-[#B91C1C] dark:text-white font-semibold">
                                 · Thread Locked
                               </span>
                             )}
                           </div>
                         </div>
                         <span
-                          className={`text-[11px] font-semibold shrink-0 whitespace-nowrap ${trackToneClass(
+                          className={`text-[11px] font-semibold dark:font-mono-tabular shrink-0 whitespace-nowrap ${trackToneClass(
                             acc.trackKey
                           )}`}
                         >
@@ -1474,19 +1610,19 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           {[0, 1, 2, 3, 4].map((step) => (
                             <span
                               key={step}
-                              className={`h-1.5 w-4 rounded-full ${
+                              className={`h-1.5 w-4 rounded-full dark:rounded-none ${
                                 acc.trackKey === 'X'
-                                  ? 'bg-rose-200 dark:bg-rose-900/50'
+                                  ? 'bg-rose-200 dark:bg-zinc-800'
                                   : prog.includes(step)
-                                    ? 'bg-emerald-600 dark:bg-emerald-400'
+                                    ? 'bg-emerald-600 dark:bg-white'
                                     : step === prog.length
-                                      ? 'bg-[#B91C1C] dark:bg-red-500'
-                                      : 'bg-neutral-200 dark:bg-neutral-800'
+                                      ? 'bg-[#B91C1C] dark:bg-zinc-400'
+                                      : 'bg-neutral-200 dark:bg-zinc-800'
                               }`}
                             />
                           ))}
                         </div>
-                        <span className="text-[11px] font-mono-tabular text-neutral-500 dark:text-neutral-400">
+                        <span className="text-[11px] font-mono-tabular text-neutral-500 dark:text-zinc-400">
                           {acc.trackKey === 'X' ? 'Skip AZ' : `${prog.length}/5 stages`}
                         </span>
                       </div>
@@ -1501,15 +1637,15 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
           {selectedAccount && (
             <div className="lg:col-span-7 space-y-4">
               {/* Account Profile Card */}
-              <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl p-5 space-y-4">
+              <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs p-5 space-y-4">
                 <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
                   <div className="space-y-1 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
-                      <span className="font-mono-tabular font-semibold text-neutral-700 dark:text-neutral-300">
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-zinc-400">
+                      <span className="font-mono-tabular font-semibold text-neutral-700 dark:text-zinc-200">
                         Priority #{selectedAccount.priority}
                       </span>
                       <span aria-hidden="true">·</span>
-                      <span>CRM #{selectedAccount.crmId}</span>
+                      <span className="dark:font-mono-tabular">CRM #{selectedAccount.crmId}</span>
                       <span aria-hidden="true">·</span>
                       <span className={`font-semibold ${trackToneClass(selectedAccount.trackKey)}`}>
                         {selectedAccount.track}
@@ -1521,7 +1657,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     <h2 className="font-editorial text-xl font-black text-neutral-900 dark:text-white">
                       {selectedAccount.company}
                     </h2>
-                    <p className="text-sm text-neutral-600 dark:text-neutral-400">
+                    <p className="text-sm text-neutral-600 dark:text-zinc-400">
                       {selectedAccount.vertical} · {selectedAccount.location} ({selectedAccount.county}{' '}
                       County)
                     </p>
@@ -1533,13 +1669,13 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => startLiveCall(selectedAccount)}
-                        className="w-full sm:w-auto min-h-[46px] px-5 py-2.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
+                        className="w-full sm:w-auto min-h-[46px] px-5 py-2.5 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-sm font-semibold inline-flex items-center justify-center gap-2 whitespace-nowrap cursor-pointer transition-colors shadow-xs"
                       >
                         <PhoneCall className="w-4 h-4" />
                         Start Call &amp; Transcribe
                       </button>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-rose-400">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-rose-700 dark:text-zinc-400">
                         <Ban className="w-4 h-4" /> Out of Territory
                       </span>
                     )}
@@ -1548,19 +1684,19 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
                 {/* Canonical Gmail Thread Status Strip */}
                 {(selectedAccount.gmailThreadId || selectedAccount.threadSubject) && (
-                  <div className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <div className="rounded-lg dark:rounded-xs border border-red-200 dark:border-zinc-700 bg-red-50/70 dark:bg-[#141414] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div className="flex items-center gap-2 min-w-0">
-                      <Link2 className="w-4 h-4 text-[#B91C1C] dark:text-red-400 shrink-0" />
+                      <Link2 className="w-4 h-4 text-[#B91C1C] dark:text-white shrink-0" />
                       <div className="min-w-0">
                         <span className="font-semibold text-neutral-900 dark:text-white">
                           Same-Thread Lock Active:
                         </span>{' '}
-                        <span className="text-neutral-700 dark:text-neutral-300 truncate">
+                        <span className="text-neutral-700 dark:text-zinc-300 truncate">
                           {selectedAccount.threadSubject || 'Tracked Thread'}
                         </span>
                       </div>
                     </div>
-                    <div className="font-mono-tabular text-[11px] text-[#B91C1C] dark:text-red-300 shrink-0">
+                    <div className="font-mono-tabular text-[11px] text-[#B91C1C] dark:text-zinc-300 shrink-0">
                       {selectedAccount.emailCount || 1} email{(selectedAccount.emailCount || 1) === 1 ? '' : 's'}
                       {selectedAccount.lastEmailSentAt &&
                         ` · Last sent ${formatRelativeElapsed(selectedAccount.lastEmailSentAt, nowMs)}`}
@@ -1569,15 +1705,15 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 )}
 
                 {/* Contact & Verified Audit Details */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-neutral-200 dark:border-neutral-800 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-4 border-t border-neutral-200 dark:border-zinc-800 text-xs">
                   <div className="space-y-1">
-                    <div className="font-semibold text-neutral-500 dark:text-neutral-400">
+                    <div className="font-semibold text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:text-[10px]">
                       Decision Maker &amp; Direct Line
                     </div>
                     <div className="text-sm font-semibold text-neutral-900 dark:text-white">
                       {selectedAccount.decisionMaker}
                     </div>
-                    <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-neutral-600 dark:text-neutral-300">
+                    <div className="flex flex-wrap items-center gap-2 font-mono-tabular text-neutral-600 dark:text-zinc-300">
                       <a
                         href={`tel:${selectedAccount.phone.replace(/[^\d+]/g, '')}`}
                         onClick={(e) => {
@@ -1586,7 +1722,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                             onNotify('Blocked Arizona dial.');
                           }
                         }}
-                        className="hover:underline text-[#B91C1C] dark:text-red-400 font-semibold"
+                        className="hover:underline text-[#B91C1C] dark:text-white font-semibold"
                       >
                         {selectedAccount.phone}
                       </a>
@@ -1594,14 +1730,14 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       <span className="break-all">{selectedAccount.email}</span>
                     </div>
                     {selectedAccount.estimatedDealValue && selectedAccount.estimatedDealValue > 0 && (
-                      <div className="text-[11px] font-mono-tabular text-emerald-700 dark:text-emerald-400 pt-0.5">
+                      <div className="text-[11px] font-mono-tabular text-emerald-700 dark:text-zinc-200 pt-0.5">
                         Avg Commercial Job: ${selectedAccount.estimatedDealValue.toLocaleString()}
                       </div>
                     )}
                   </div>
 
                   <div className="space-y-1">
-                    <div className="font-semibold text-neutral-500 dark:text-neutral-400">
+                    <div className="font-semibold text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:text-[10px]">
                       Site Audit ({selectedAccount.siteStatus})
                     </div>
                     <div>
@@ -1610,18 +1746,18 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           href={selectedAccount.website}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="inline-flex items-center gap-1 text-[#B91C1C] dark:text-red-400 font-medium hover:underline break-all"
+                          className="inline-flex items-center gap-1 text-[#B91C1C] dark:text-white font-medium hover:underline break-all"
                         >
                           <span>{selectedAccount.website}</span>
                           <ExternalLink className="w-3 h-3 shrink-0" />
                         </a>
                       ) : (
-                        <span className="font-semibold text-amber-700 dark:text-amber-400">
+                        <span className="font-semibold text-amber-700 dark:text-zinc-300">
                           {selectedAccount.website || 'None (Verified)'}
                         </span>
                       )}
                     </div>
-                    <p className="text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                    <p className="text-neutral-600 dark:text-zinc-400 leading-relaxed">
                       {selectedAccount.auditFinding}
                     </p>
                   </div>
@@ -1629,9 +1765,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
                 {/* Progress Bar & Stage Reset */}
                 {selectedAccount.trackKey !== 'X' && (
-                  <div className="pt-3 border-t border-neutral-100 dark:border-neutral-800/80 space-y-2">
+                  <div className="pt-3 border-t border-neutral-100 dark:border-zinc-800/80 space-y-2">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="font-medium text-neutral-600 dark:text-neutral-400">
+                      <span className="font-medium text-neutral-600 dark:text-zinc-400">
                         Outreach Playbook Progress
                       </span>
                       <div className="flex items-center gap-3">
@@ -1642,16 +1778,16 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           <button
                             type="button"
                             onClick={() => onResetAccount(selectedAccount.crmId)}
-                            className="text-neutral-500 hover:text-neutral-900 dark:hover:text-white underline cursor-pointer"
+                            className="text-neutral-500 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white underline cursor-pointer"
                           >
                             Reset
                           </button>
                         )}
                       </div>
                     </div>
-                    <div className="h-2 w-full rounded-full bg-neutral-100 dark:bg-neutral-800 overflow-hidden">
+                    <div className="h-2 w-full rounded-full dark:rounded-none bg-neutral-100 dark:bg-zinc-900 dark:border dark:border-zinc-800 overflow-hidden">
                       <div
-                        className="h-full bg-[#B91C1C] dark:bg-red-500 transition-all duration-300"
+                        className="h-full bg-[#B91C1C] dark:bg-white transition-all duration-300"
                         style={{
                           width: `${(selectedProgress.completedStages.length / 5) * 100}%`,
                         }}
@@ -1661,14 +1797,96 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 )}
               </div>
 
+              {/* Connected Account Call Notes with Manual Real-Time Background Sync */}
+              <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-bold text-neutral-900 dark:text-white dark:font-mono-tabular dark:uppercase dark:tracking-wider">
+                      Account Call Notes
+                    </div>
+                    <div className="text-[11px] text-neutral-500 dark:text-zinc-400 font-mono-tabular mt-0.5">
+                      {selectedAccount.notesSyncedAt
+                        ? `Last synced ${formatRelativeElapsed(selectedAccount.notesSyncedAt, nowMs)}`
+                        : 'Not yet synced to database record'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={pullLatestCallNotesForSelected}
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#141414] text-[11px] font-semibold text-neutral-700 dark:text-zinc-300 hover:bg-neutral-100 dark:hover:bg-zinc-900 dark:hover:border-white cursor-pointer transition-colors"
+                    >
+                      Pull Latest Call
+                    </button>
+                    <button
+                      type="button"
+                      disabled={Boolean(syncingNotesCrmIds[selectedAccount.crmId])}
+                      onClick={() =>
+                        triggerBackgroundNotesSync(
+                          selectedAccount,
+                          accountNotesDraft || stageNoteDraft,
+                          'call notes'
+                        )
+                      }
+                      className="min-h-[34px] px-3.5 py-1 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60 cursor-pointer transition-colors"
+                    >
+                      {syncingNotesCrmIds[selectedAccount.crmId] ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : syncedNotesCrmIds[selectedAccount.crmId] ? (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      ) : (
+                        <RefreshCw className="w-3.5 h-3.5" />
+                      )}
+                      <span>
+                        {syncingNotesCrmIds[selectedAccount.crmId]
+                          ? 'Syncing...'
+                          : syncedNotesCrmIds[selectedAccount.crmId]
+                            ? 'Notes Synced'
+                            : 'Sync Notes'}
+                      </span>
+                    </button>
+                  </div>
+                </div>
+
+                <textarea
+                  rows={3}
+                  maxLength={6000}
+                  value={accountNotesDraft}
+                  onChange={(e) => setAccountNotesDraft(e.target.value)}
+                  placeholder="Enter or paste current call notes for this account, then click Sync Notes to update the connected database record and Portfolio in real time..."
+                  className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50/70 dark:bg-[#070707] px-3 py-2 text-xs text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
+                />
+                <div className="flex items-center justify-between text-[11px] text-neutral-500 dark:text-zinc-500 font-mono-tabular">
+                  <span>Pushes directly to connected account notes &amp; Portfolio</span>
+                  <span>{accountNotesDraft.length} / 6000</span>
+                </div>
+              </div>
+
+              {/* Automated Context-Aware Calling Script Helper (Stage × Industry × Brand Voice) */}
+              {selectedAccount.trackKey !== 'X' && (
+                <CallingScriptHelper
+                  account={selectedAccount}
+                  stage={selectedAccount.stage}
+                  latestCaptureMinutes={latestCaptureMinutes}
+                  mode="desk"
+                  onSelectStage={(nextStage) =>
+                    onUpdateAccountProfile(selectedAccount.crmId, { stage: nextStage })
+                  }
+                  onStartCallWithStage={(selectedStage) =>
+                    startLiveCall(selectedAccount, selectedStage)
+                  }
+                  onCopyFeedback={onNotify}
+                />
+              )}
+
               {/* 5-Stage Progressive Playbook Steps */}
               {selectedAccount.trackKey === 'X' ? (
-                <div className="bg-white dark:bg-[#181212] border border-red-200 dark:border-red-900/60 rounded-xl p-6 text-center space-y-2">
-                  <Ban className="w-7 h-7 text-red-600 dark:text-red-400 mx-auto" />
+                <div className="bg-white dark:bg-[#0E0E0E] border border-red-200 dark:border-zinc-800 rounded-xl dark:rounded-xs p-6 text-center space-y-2">
+                  <Ban className="w-7 h-7 text-red-600 dark:text-zinc-400 mx-auto" />
                   <h3 className="font-editorial text-base font-bold text-neutral-900 dark:text-white">
                     Out of Territory (Avondale, AZ)
                   </h3>
-                  <p className="text-sm text-neutral-600 dark:text-neutral-400 max-w-md mx-auto">
+                  <p className="text-sm text-neutral-600 dark:text-zinc-400 max-w-md mx-auto">
                     Keep this account flagged so callers stay focused strictly on the 7 Central
                     Indiana counties.
                   </p>
@@ -1685,20 +1903,22 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       return (
                         <div
                           key={st.idx}
-                          className="border border-dashed border-neutral-300 dark:border-neutral-800 rounded-xl px-4 py-3.5 flex items-center justify-between gap-3 opacity-75"
+                          className="border border-dashed border-neutral-300 dark:border-zinc-800 rounded-xl dark:rounded-xs px-4 py-3.5 flex items-center justify-between gap-3 opacity-75"
                         >
                           <div className="flex items-center gap-3 min-w-0">
-                            <Lock className="w-4 h-4 text-neutral-400 shrink-0" />
+                            <Lock className="w-4 h-4 text-neutral-400 dark:text-zinc-600 shrink-0" />
                             <div className="min-w-0">
-                              <div className="text-sm font-semibold text-neutral-500 dark:text-neutral-400 truncate">
+                              <div className="text-sm font-semibold text-neutral-500 dark:text-zinc-400 truncate">
                                 {st.title}
                               </div>
-                              <div className="text-xs text-neutral-400 dark:text-neutral-500">
+                              <div className="text-xs text-neutral-400 dark:text-zinc-500">
                                 Complete Stage {st.idx} to unlock this step.
                               </div>
                             </div>
                           </div>
-                          <span className="text-xs text-neutral-400 shrink-0">Locked</span>
+                          <span className="text-xs text-neutral-400 dark:text-zinc-500 dark:font-mono-tabular shrink-0">
+                            Locked
+                          </span>
                         </div>
                       );
                     }
@@ -1707,16 +1927,16 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       return (
                         <div
                           key={st.idx}
-                          className="bg-white dark:bg-[#181212] border border-emerald-200 dark:border-emerald-900/60 rounded-xl p-4 space-y-2"
+                          className="bg-white dark:bg-[#0E0E0E] border border-emerald-200 dark:border-zinc-700 rounded-xl dark:rounded-xs p-4 space-y-2"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex items-center gap-2">
-                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                              <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-white shrink-0" />
                               <span className="text-sm font-semibold text-neutral-900 dark:text-white">
                                 {st.title}
                               </span>
                               {selectedProgress.timestamps[st.idx] && (
-                                <span className="text-xs font-mono-tabular text-neutral-500 dark:text-neutral-400">
+                                <span className="text-xs font-mono-tabular text-neutral-500 dark:text-zinc-400">
                                   · {selectedProgress.timestamps[st.idx]}
                                 </span>
                               )}
@@ -1724,12 +1944,12 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={() => onReopenStage(selectedAccount.crmId, st.idx)}
-                              className="text-xs font-medium text-neutral-500 hover:text-neutral-900 dark:hover:text-white underline cursor-pointer"
+                              className="text-xs font-medium text-neutral-500 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white underline cursor-pointer"
                             >
                               Reopen
                             </button>
                           </div>
-                          <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed pl-6">
+                          <p className="text-xs text-neutral-600 dark:text-zinc-300 leading-relaxed pl-6">
                             {selectedProgress.notes[st.idx] || 'Completed playbook step.'}
                           </p>
                         </div>
@@ -1751,11 +1971,11 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     return (
                       <div
                         key={st.idx}
-                        className="bg-white dark:bg-[#181212] border border-[#B91C1C]/40 dark:border-red-500/50 rounded-xl p-5 space-y-4"
+                        className="bg-white dark:bg-[#0E0E0E] border border-[#B91C1C]/40 dark:border-white rounded-xl dark:rounded-xs p-5 space-y-4"
                       >
                         <div className="flex items-center justify-between gap-2">
                           <div>
-                            <div className="text-xs font-semibold text-[#B91C1C] dark:text-red-400">
+                            <div className="text-xs font-semibold text-[#B91C1C] dark:text-zinc-300 dark:font-mono-tabular dark:uppercase">
                               Active Step · {procInfo.offer}
                             </div>
                             <h3 className="font-editorial text-base font-bold text-neutral-900 dark:text-white mt-0.5">
@@ -1766,7 +1986,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                             <button
                               type="button"
                               onClick={() => startLiveCall(selectedAccount)}
-                              className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                              className="min-h-[40px] px-3.5 py-1.5 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
                             >
                               <PhoneCall className="w-3.5 h-3.5" />
                               Dial Now
@@ -1774,14 +1994,14 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           )}
                         </div>
 
-                        <p className="text-sm text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                        <p className="text-sm text-neutral-700 dark:text-zinc-300 leading-relaxed">
                           {st.action}
                         </p>
 
                         <div className="space-y-1.5">
                           <label
                             htmlFor="activeStageNoteInput"
-                            className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300"
+                            className="block text-xs font-semibold text-neutral-700 dark:text-zinc-300"
                           >
                             Log Completed Work
                           </label>
@@ -1791,16 +2011,16 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                             value={stageNoteDraft}
                             onChange={(e) => setStageNoteDraft(e.target.value)}
                             placeholder={st.placeholder}
-                            className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2 text-sm text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-red-500"
+                            className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2 text-sm text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                           />
                         </div>
 
                         {/* Expandable Message Helper (Mood x Proficiency) */}
-                        <div className="border-t border-neutral-200 dark:border-neutral-800 pt-3">
+                        <div className="border-t border-neutral-200 dark:border-zinc-800 pt-3">
                           <button
                             type="button"
                             onClick={() => setShowMessageHelper((v) => !v)}
-                            className="text-xs font-semibold text-[#B91C1C] dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                            className="text-xs font-semibold text-[#B91C1C] dark:text-white hover:underline inline-flex items-center gap-1 cursor-pointer"
                           >
                             <ChevronRight
                               className={`w-3.5 h-3.5 transition-transform ${
@@ -1820,10 +2040,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                     onClick={() =>
                                       onUpdateAccountProfile(selectedAccount.crmId, { mood: m.id })
                                     }
-                                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                                    className={`px-2.5 py-1 rounded-md dark:rounded-xs text-xs font-medium cursor-pointer transition-colors ${
                                       selectedAccount.mood === m.id
-                                        ? 'bg-[#B91C1C] text-white'
-                                        : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400'
+                                        ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black dark:font-semibold'
+                                        : 'bg-neutral-100 dark:bg-[#141414] text-neutral-600 dark:text-zinc-400 dark:hover:text-white'
                                     }`}
                                   >
                                     {m.label}
@@ -1840,17 +2060,17 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                         proficiency: p.id,
                                       })
                                     }
-                                    className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                                    className={`px-2.5 py-1 rounded-md dark:rounded-xs text-xs font-medium cursor-pointer transition-colors ${
                                       selectedAccount.proficiency === p.id
-                                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
-                                        : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400'
+                                        ? 'bg-neutral-900 text-white dark:bg-white dark:text-black dark:font-semibold'
+                                        : 'bg-neutral-100 dark:bg-[#141414] text-neutral-600 dark:text-zinc-400 dark:hover:text-white'
                                     }`}
                                   >
                                     {p.label}
                                   </button>
                                 ))}
                               </div>
-                              <div className="rounded-lg bg-neutral-50 dark:bg-[#110D0D] border border-neutral-200 dark:border-neutral-800 p-3 text-xs text-neutral-700 dark:text-neutral-300 whitespace-pre-line leading-relaxed">
+                              <div className="rounded-lg dark:rounded-xs bg-neutral-50 dark:bg-[#070707] border border-neutral-200 dark:border-zinc-800 p-3 text-xs text-neutral-700 dark:text-zinc-300 whitespace-pre-line leading-relaxed">
                                 <div className="font-semibold text-neutral-900 dark:text-white mb-1.5">
                                   Subject: {selectedAccount.threadSubject || draftMsg.subject}
                                 </div>
@@ -1864,7 +2084,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                     'Tailored outreach draft copied.'
                                   )
                                 }
-                                className="min-h-[38px] px-3 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-900 inline-flex items-center gap-1.5 cursor-pointer"
+                                className="min-h-[38px] px-3 py-1.5 rounded-lg dark:rounded-xs border border-neutral-300 dark:border-zinc-700 dark:hover:border-white text-xs font-semibold text-neutral-700 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-zinc-900 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                               >
                                 <Copy className="w-3.5 h-3.5" /> Copy Draft
                               </button>
@@ -1879,7 +2099,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               onCompleteStage(selectedAccount.crmId, st.idx, stageNoteDraft.trim());
                               setStageNoteDraft('');
                             }}
-                            className="min-h-[44px] px-5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
+                            className="min-h-[44px] px-5 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-sm font-semibold inline-flex items-center gap-2 cursor-pointer transition-colors"
                           >
                             <Unlock className="w-4 h-4" />
                             {st.idx < 4
@@ -1895,17 +2115,25 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
             </div>
           )}
         </div>
+      ) : subView === 'analytics' ? (
+        /* Sub-View 3: 30-Day Daily Sprint Performance Visual Dashboard (Recharts) */
+        <SprintPerformanceDashboard
+          callLogs={callLogs}
+          sprints={sprints}
+          darkMode={darkMode}
+          onJumpToQueue={() => setSubView('queue')}
+        />
       ) : (
         /* Sub-View 2: Transcribed Call Logs & Same-Thread 15-Minute Follow-Up Queue */
         <div className="space-y-4">
-          <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="flex items-center gap-3">
-              <Mail className="w-5 h-5 text-[#B91C1C] dark:text-red-400 shrink-0" />
+              <Mail className="w-5 h-5 text-[#B91C1C] dark:text-white shrink-0" />
               <div>
                 <div className="text-sm font-bold text-neutral-900 dark:text-white">
                   Same-Thread Gmail Follow-Up Engine
                 </div>
-                <div className="text-xs text-neutral-600 dark:text-neutral-400">
+                <div className="text-xs text-neutral-600 dark:text-zinc-400">
                   {connectedGmailEmail
                     ? `Connected to ${connectedGmailEmail}. Replies stay locked inside the same prospect Gmail thread.`
                     : 'Connect your Gmail account to automatically reply inside each prospect’s existing email thread.'}
@@ -1916,10 +2144,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
               type="button"
               disabled={isConnectingGmail}
               onClick={() => void onConnectGmail()}
-              className={`min-h-[40px] px-4 py-2 rounded-lg text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
+              className={`min-h-[40px] px-4 py-2 rounded-lg dark:rounded-xs text-xs font-semibold whitespace-nowrap inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors ${
                 connectedGmailEmail
-                  ? 'border border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/30'
-                  : 'bg-[#B91C1C] hover:bg-[#991B1B] text-white'
+                  ? 'border border-emerald-300 dark:border-zinc-600 text-emerald-700 dark:text-white hover:bg-emerald-50 dark:hover:bg-zinc-900 dark:hover:border-white'
+                  : 'bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black'
               }`}
             >
               <Mail className="w-3.5 h-3.5" />
@@ -1931,178 +2159,209 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
             </button>
           </div>
 
-          <div className="bg-white dark:bg-[#181212] border border-red-100 dark:border-neutral-800 rounded-xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-red-100 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-              <div>
-                <h2 className="font-editorial text-base font-bold text-neutral-900 dark:text-white">
-                  Call Transcripts &amp; Live 15-Minute Follow-Up SLA
-                </h2>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
-                  Timers tick live every second so no post-call recap slips past 15 minutes.
-                </p>
+          {callLogs.length === 0 ? (
+            <div className="bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs overflow-hidden">
+              <div className="px-5 py-4 border-b border-red-100 dark:border-zinc-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div>
+                  <h2 className="font-editorial text-base font-bold text-neutral-900 dark:text-white">
+                    Call Transcripts &amp; Live 15-Minute Follow-Up SLA
+                  </h2>
+                  <p className="text-xs text-neutral-500 dark:text-zinc-400 mt-0.5">
+                    Timers tick live every second so no post-call recap slips past 15 minutes.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSubView('queue')}
+                  className="text-xs font-semibold text-[#B91C1C] dark:text-white hover:underline self-start sm:self-auto cursor-pointer"
+                >
+                  Back to 88-Account Queue
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={() => setSubView('queue')}
-                className="text-xs font-semibold text-[#B91C1C] dark:text-red-400 hover:underline self-start sm:self-auto cursor-pointer"
-              >
-                Back to 88-Account Queue
-              </button>
-            </div>
-
-            {callLogs.length === 0 ? (
               <div className="p-10 text-center space-y-2">
-                <PhoneCall className="w-7 h-7 text-neutral-400 mx-auto" />
-                <div className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
+                <PhoneCall className="w-7 h-7 text-neutral-400 dark:text-zinc-600 mx-auto" />
+                <div className="text-sm font-semibold text-neutral-800 dark:text-zinc-200">
                   No calls recorded yet
                 </div>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                  Start any call from your 88-account queue to auto-record, transcribe, route intake fields, and queue a same-thread follow-up.
+                <p className="text-xs text-neutral-500 dark:text-zinc-400">
+                  Start any call from your 88-account queue to auto-record, transcribe, generate AI takeaways, and queue a same-thread follow-up.
                 </p>
               </div>
-            ) : (
-              <div className="divide-y divide-neutral-200 dark:divide-neutral-800">
-                {callLogs.map((log) => {
-                  const acc = accounts.find((a) => a.crmId === log.accountCrmId);
-                  const remainingSec = Math.ceil((log.followUpDueAt - nowMs) / 1000);
-                  const isOverdue = !log.followUpShared && remainingSec <= 0;
-                  const threadId = log.gmailThreadId || acc?.gmailThreadId;
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+              {/* Left Column: Call Logs & Live 15-Minute SLA Queue */}
+              <div className="lg:col-span-5 bg-white dark:bg-[#0E0E0E] border border-red-100 dark:border-zinc-800 rounded-xl dark:rounded-xs overflow-hidden">
+                <div className="px-4 py-3.5 border-b border-red-100 dark:border-zinc-800 flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="font-editorial text-sm sm:text-base font-bold text-neutral-900 dark:text-white">
+                      Call Logs ({callLogs.length})
+                    </h2>
+                    <p className="text-[11px] text-neutral-500 dark:text-zinc-400">
+                      Select a call to inspect transcript &amp; generate AI summary
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSubView('queue')}
+                    className="text-xs font-semibold text-[#B91C1C] dark:text-white hover:underline shrink-0 cursor-pointer"
+                  >
+                    Queue
+                  </button>
+                </div>
 
-                  return (
-                    <div
-                      key={log.id}
-                      className="p-5 flex flex-col lg:flex-row lg:items-start lg:justify-between gap-4"
-                    >
-                      <div className="space-y-2 min-w-0 flex-1">
-                        <div className="flex flex-wrap items-center gap-2 text-xs">
-                          <span className="font-editorial font-bold text-neutral-900 dark:text-white text-base">
-                            {log.company}
-                          </span>
-                          <span className="text-neutral-400">·</span>
-                          <span className="text-neutral-600 dark:text-neutral-300">
-                            {log.contact}
-                          </span>
-                          <span className="text-neutral-400">·</span>
-                          <span className="font-mono-tabular text-neutral-500 dark:text-neutral-400">
-                            {formatDuration(log.durationSeconds)}
-                          </span>
-                          <span className="text-neutral-400">·</span>
-                          <span className="font-semibold text-[#B91C1C] dark:text-red-400">
-                            {STAGE_SCRIPTS[log.stage]?.label ?? log.stage}
-                          </span>
-                          {log.transcriptionMethod === 'gemini-audio' && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Audio Transcribed
-                            </span>
-                          )}
-                          {log.intakeApproved && (
-                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
-                              <ShieldCheck className="w-3.5 h-3.5 text-[#B91C1C] dark:text-red-400" />
-                              Intake Approved
-                            </span>
-                          )}
-                        </div>
+                <div className="divide-y divide-neutral-200 dark:divide-zinc-800 max-h-[680px] overflow-y-auto">
+                  {callLogs.map((log) => {
+                    const acc = accounts.find((a) => a.crmId === log.accountCrmId);
+                    const remainingSec = Math.ceil((log.followUpDueAt - nowMs) / 1000);
+                    const isOverdue = !log.followUpShared && remainingSec <= 0;
+                    const threadId = log.gmailThreadId || acc?.gmailThreadId;
+                    const isSelected = selectedCallLog?.id === log.id;
+                    const hasCategorizedSummary = Boolean(
+                      log.extractedSummary &&
+                        log.extractedSummary.includes('Project Interest') &&
+                        log.extractedSummary.includes('Budget Status')
+                    );
 
-                        {log.extractedSummary && (
-                          <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 leading-relaxed">
-                            {log.extractedSummary}
-                          </p>
-                        )}
-
-                        <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed bg-neutral-50 dark:bg-[#110D0D] border border-neutral-200 dark:border-neutral-800 rounded-lg p-3">
-                          {log.transcript}
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-neutral-500 dark:text-neutral-400">
-                          <span>
-                            {log.county} County · {log.trade}
-                          </span>
-                          <span>·</span>
-                          <span>Outcome: {log.outcome}</span>
-                          {log.callerName && (
-                            <>
-                              <span>·</span>
-                              <span>Caller: {log.callerName}</span>
-                            </>
-                          )}
-                          {threadId && (
-                            <>
-                              <span>·</span>
-                              <span className="text-[#B91C1C] dark:text-red-400 font-semibold inline-flex items-center gap-1">
-                                <Link2 className="w-3 h-3" />
-                                Same Thread Locked
-                              </span>
-                            </>
-                          )}
-                          {acc?.lastEmailSentAt && (
-                            <>
-                              <span>·</span>
-                              <span className="font-mono-tabular">
-                                Last email {formatRelativeElapsed(acc.lastEmailSentAt, nowMs)}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-col sm:flex-row lg:flex-col items-start sm:items-center lg:items-end gap-2 shrink-0">
-                        {log.followUpShared ? (
-                          <div className="text-right space-y-0.5">
-                            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
-                              <CheckCircle2 className="w-4 h-4" />
-                              Follow-Up Sent
-                            </span>
-                            {log.followUpSentAt && (
-                              <div className="text-[11px] font-mono-tabular text-neutral-500 dark:text-neutral-400">
-                                {formatRelativeElapsed(log.followUpSentAt, nowMs)}
+                    return (
+                      <div
+                        key={log.id}
+                        className={`p-4 space-y-2.5 transition-colors ${
+                          isSelected
+                            ? 'bg-red-50/80 dark:bg-[#171717]'
+                            : 'hover:bg-neutral-50 dark:hover:bg-[#141414]'
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedCallLogId(log.id)}
+                          className="w-full text-left space-y-1.5 cursor-pointer"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="font-editorial font-bold text-sm text-neutral-900 dark:text-white truncate">
+                                {log.company}
                               </div>
+                              <div className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate">
+                                {log.contact} · {log.county} Co. ·{' '}
+                                <span className="font-mono-tabular">
+                                  {formatDuration(log.durationSeconds)}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="text-[11px] font-semibold text-[#B91C1C] dark:text-white dark:font-mono-tabular shrink-0 whitespace-nowrap">
+                              {STAGE_SCRIPTS[log.stage]?.label ?? log.stage}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-neutral-500 dark:text-zinc-400">
+                            <span>Outcome: {log.outcome}</span>
+                            {hasCategorizedSummary ? (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-emerald-700 dark:text-white font-semibold inline-flex items-center gap-1">
+                                  <Sparkles className="w-3 h-3" />
+                                  AI Categorized
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-[#B91C1C] dark:text-zinc-300 font-medium">
+                                  Ready for AI Summary
+                                </span>
+                              </>
+                            )}
+                            {threadId && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="inline-flex items-center gap-0.5 text-neutral-700 dark:text-zinc-300">
+                                  <Link2 className="w-3 h-3" />
+                                  Thread Locked
+                                </span>
+                              </>
                             )}
                           </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-1.5 text-xs font-mono-tabular font-bold">
-                            <Bell
-                              className={`w-4 h-4 ${
-                                isOverdue
-                                  ? 'text-[#B91C1C] dark:text-red-400 animate-pulse'
-                                  : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            />
+
+                          {log.extractedSummary && (
+                            <p className="text-xs text-neutral-600 dark:text-zinc-300 line-clamp-2 leading-relaxed">
+                              {log.extractedSummary}
+                            </p>
+                          )}
+                        </button>
+
+                        <div className="flex items-center justify-between gap-2 pt-2 border-t border-neutral-100 dark:border-zinc-800/80">
+                          {log.followUpShared ? (
+                            <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-white">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              Sent{' '}
+                              {log.followUpSentAt
+                                ? formatRelativeElapsed(log.followUpSentAt, nowMs)
+                                : ''}
+                            </span>
+                          ) : (
                             <span
-                              className={
+                              className={`inline-flex items-center gap-1 text-[11px] font-mono-tabular font-bold ${
                                 isOverdue
-                                  ? 'text-[#B91C1C] dark:text-red-400'
-                                  : 'text-amber-700 dark:text-amber-300'
-                              }
+                                  ? 'text-[#B91C1C] dark:text-white'
+                                  : 'text-amber-700 dark:text-zinc-300'
+                              }`}
                             >
+                              <Bell
+                                className={`w-3.5 h-3.5 ${isOverdue ? 'animate-pulse' : ''}`}
+                              />
                               {isOverdue
                                 ? `Overdue ${formatDuration(Math.abs(remainingSec))}`
                                 : `Send in ${formatDuration(remainingSec)}`}
                             </span>
-                          </div>
-                        )}
+                          )}
 
-                        <button
-                          type="button"
-                          onClick={() => openFollowUpComposer(log)}
-                          className={`min-h-[42px] px-4 py-2 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
-                            log.followUpShared
-                              ? 'border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-900'
-                              : 'bg-[#B91C1C] hover:bg-[#991B1B] text-white'
-                          }`}
-                        >
-                          <Send className="w-3.5 h-3.5" />
-                          {log.followUpShared
-                            ? 'Reply in Same Thread'
-                            : 'Approve & Send Follow-Up'}
-                        </button>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCallLogId(log.id)}
+                              className={`min-h-[34px] px-2.5 py-1 rounded-md dark:rounded-xs text-[11px] font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+                                isSelected
+                                  ? 'bg-neutral-900 text-white dark:bg-white dark:text-black'
+                                  : 'border border-neutral-300 dark:border-zinc-700 text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-zinc-900'
+                              }`}
+                            >
+                              {isSelected ? 'Viewing' : 'Details'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openFollowUpComposer(log)}
+                              className={`min-h-[34px] px-2.5 py-1 rounded-md dark:rounded-xs text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors ${
+                                log.followUpShared
+                                  ? 'border border-neutral-300 dark:border-zinc-700 text-neutral-700 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-zinc-900'
+                                  : 'bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black'
+                              }`}
+                            >
+                              <Send className="w-3 h-3" />
+                              {log.followUpShared ? 'Reply' : 'Send'}
+                            </button>
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                  );
-                })}
+                    );
+                  })}
+                </div>
               </div>
-            )}
-          </div>
+
+              {/* Right Column: Call Log Detail View & AI Summary Generator */}
+              <div className="lg:col-span-7">
+                {selectedCallLog && (
+                  <CallLogDetailPanel
+                    log={selectedCallLog}
+                    account={selectedCallLogAccount}
+                    onUpdateSummary={onUpdateCallLogSummary}
+                    onOpenFollowUpComposer={openFollowUpComposer}
+                    onNotify={onNotify}
+                  />
+                )}
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -2112,13 +2371,13 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label={`Live call with ${activeCallAccount.company}`}
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
         >
-          <div className="bg-white dark:bg-[#140F0F] border border-red-200 dark:border-neutral-800 sm:rounded-2xl w-full max-w-5xl min-h-screen sm:min-h-0 sm:max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
+          <div className="bg-white dark:bg-[#0B0B0B] border border-red-200 dark:border-zinc-700 sm:rounded-2xl dark:sm:rounded-xs w-full max-w-5xl min-h-screen sm:min-h-0 sm:max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
             {/* Live Call Top Bar */}
-            <div className="px-4 sm:px-6 py-4 bg-[#991B1B] dark:bg-[#7F1D1D] text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="px-4 sm:px-6 py-4 bg-[#991B1B] dark:bg-[#090909] dark:border-b-2 dark:border-white text-white flex flex-wrap items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-red-100">
+                <div className="flex flex-wrap items-center gap-2 text-xs text-red-100 dark:text-zinc-400">
                   <span className="inline-flex items-center gap-1.5 font-semibold text-white">
                     <span className="w-2 h-2 rounded-full bg-white animate-pulse" />
                     Live Call Active
@@ -2128,7 +2387,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     {formatDuration(activeCallSec)}
                   </span>
                   <span>·</span>
-                  <span className="inline-flex items-center gap-1 font-semibold">
+                  <span className="inline-flex items-center gap-1 font-semibold dark:text-zinc-200">
                     <Mic className="w-3.5 h-3.5" />
                     {audioRecordState === 'recording'
                       ? `Recording Audio (${Math.max(1, Math.round(recordedBytes / 1024))} KB)`
@@ -2137,9 +2396,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         : 'Audio Capture Ready'}
                   </span>
                 </div>
-                <h2 className="font-editorial text-lg sm:text-xl font-black mt-0.5 truncate">
+                <h2 className="font-editorial text-lg sm:text-xl font-black mt-0.5 truncate text-white">
                   {activeCallAccount.company}{' '}
-                  <span className="font-sans font-normal text-red-100 text-sm">
+                  <span className="font-sans font-normal text-red-100 dark:text-zinc-400 text-sm">
                     · {activeCallAccount.decisionMaker}
                   </span>
                 </h2>
@@ -2148,7 +2407,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
               <div className="flex items-center gap-2">
                 <a
                   href={`tel:${activeCallAccount.phone.replace(/[^\d+]/g, '')}`}
-                  className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/15 hover:bg-white/25 text-white text-xs font-mono-tabular font-semibold inline-flex items-center gap-1.5"
+                  className="min-h-[40px] px-3.5 py-2 rounded-lg dark:rounded-xs bg-white/15 hover:bg-white/25 dark:bg-[#171717] dark:border dark:border-zinc-700 dark:hover:border-white text-white text-xs font-mono-tabular font-semibold inline-flex items-center gap-1.5"
                 >
                   <PhoneCall className="w-3.5 h-3.5" />
                   {activeCallAccount.phone}
@@ -2157,7 +2416,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                   type="button"
                   onClick={() => void cancelLiveCall()}
                   aria-label="Close without logging"
-                  className="w-10 h-10 rounded-lg bg-white/15 hover:bg-white/25 inline-flex items-center justify-center cursor-pointer"
+                  className="w-10 h-10 rounded-lg dark:rounded-xs bg-white/15 hover:bg-white/25 dark:bg-[#171717] dark:border dark:border-zinc-700 dark:hover:border-white inline-flex items-center justify-center cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -2165,7 +2424,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
             </div>
 
             {/* Stage Script Selector Strip */}
-            <div className="px-4 sm:px-6 py-2.5 bg-neutral-50 dark:bg-[#1A1313] border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
+            <div className="px-4 sm:px-6 py-2.5 bg-neutral-50 dark:bg-[#0E0E0E] border-b border-neutral-200 dark:border-zinc-800 flex items-center gap-1.5 overflow-x-auto no-scrollbar shrink-0">
               {(Object.keys(STAGE_SCRIPTS) as SalesStage[]).map((stKey) => (
                 <button
                   key={stKey}
@@ -2174,10 +2433,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     setActiveCallStage(stKey);
                     setCheckedPoints({});
                   }}
-                  className={`px-3 py-1.5 rounded-md text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  className={`px-3 py-1.5 rounded-md dark:rounded-xs text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
                     activeCallStage === stKey
-                      ? 'bg-[#B91C1C] text-white'
-                      : 'text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200/70 dark:hover:bg-neutral-800'
+                      ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black'
+                      : 'text-neutral-600 dark:text-zinc-400 hover:bg-neutral-200/70 dark:hover:bg-[#171717] dark:hover:text-white'
                   }`}
                 >
                   {STAGE_SCRIPTS[stKey].label}
@@ -2187,109 +2446,38 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
             {/* Live Call Body */}
             <div className="flex-1 overflow-y-auto p-4 sm:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
-              {/* Left: Dynamic Spoken Script & Objection Handling */}
-              <div className="lg:col-span-7 space-y-5">
-                <div className="space-y-1.5">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-[#B91C1C] dark:text-red-400">
-                    Opening Hook (Read Naturally)
-                  </div>
-                  <blockquote className="text-base sm:text-lg font-medium text-neutral-900 dark:text-white leading-relaxed border-l-4 border-[#B91C1C] pl-4 py-1">
-                    “{fillScript(STAGE_SCRIPTS[activeCallStage].hook, activeCallAccount)}”
-                  </blockquote>
-                </div>
-
-                {/* Verified Site Audit Context */}
-                <div className="rounded-lg bg-red-50/70 dark:bg-red-950/25 border border-red-200 dark:border-red-900/50 p-3.5 text-xs space-y-1">
-                  <div className="font-semibold text-[#B91C1C] dark:text-red-300">
-                    Verified Audit Context ({activeCallAccount.county} County ·{' '}
-                    {activeCallAccount.vertical})
-                  </div>
-                  <p className="text-neutral-700 dark:text-neutral-200 leading-relaxed">
-                    {activeCallAccount.auditFinding}
-                  </p>
-                </div>
-
-                {/* Talking Points Checklist */}
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                    Key Talking Points
-                  </div>
-                  <div className="space-y-2">
-                    {STAGE_SCRIPTS[activeCallStage].points.map((pt, idx) => {
-                      const done = Boolean(checkedPoints[idx]);
-                      return (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() =>
-                            setCheckedPoints((prev) => ({ ...prev, [idx]: !prev[idx] }))
-                          }
-                          className={`w-full text-left flex items-start gap-2.5 p-2.5 rounded-lg border transition-colors cursor-pointer ${
-                            done
-                              ? 'border-emerald-300 dark:border-emerald-900 bg-emerald-50/60 dark:bg-emerald-950/30 text-neutral-500 line-through'
-                              : 'border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-900 text-neutral-800 dark:text-neutral-200'
-                          }`}
-                        >
-                          <span
-                            className={`mt-0.5 w-4 h-4 rounded border flex items-center justify-center shrink-0 ${
-                              done
-                                ? 'bg-emerald-600 border-emerald-600 text-white'
-                                : 'border-neutral-400 dark:border-neutral-600'
-                            }`}
-                          >
-                            {done && <Check className="w-3 h-3" />}
-                          </span>
-                          <span className="text-xs sm:text-sm leading-relaxed">
-                            {fillScript(pt, activeCallAccount)}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Objection Rebuttals */}
-                <div className="space-y-2">
-                  <div className="text-xs font-semibold uppercase tracking-wide text-neutral-500 dark:text-neutral-400">
-                    Objection Responses
-                  </div>
-                  <div className="space-y-2.5">
-                    {STAGE_SCRIPTS[activeCallStage].objections.map((obj, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-lg border border-neutral-200 dark:border-neutral-800 p-3 space-y-1"
-                      >
-                        <div className="text-xs font-bold text-neutral-900 dark:text-white">
-                          “{obj.q}”
-                        </div>
-                        <p className="text-xs text-neutral-600 dark:text-neutral-300 leading-relaxed">
-                          {fillScript(obj.a, activeCallAccount)}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="rounded-lg bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/50 p-3.5 text-xs">
-                  <span className="font-bold text-emerald-800 dark:text-emerald-300">
-                    Closing Call-To-Action:{' '}
-                  </span>
-                  <span className="text-emerald-950 dark:text-emerald-100">
-                    {fillScript(STAGE_SCRIPTS[activeCallStage].cta, activeCallAccount)}
-                  </span>
-                </div>
+              {/* Left: Automated Context-Aware Calling Script Helper (Live Mode) */}
+              <div className="lg:col-span-7">
+                <CallingScriptHelper
+                  account={activeCallAccount}
+                  stage={activeCallStage}
+                  latestCaptureMinutes={latestCaptureMinutes}
+                  mode="live"
+                  checkedPoints={checkedPoints}
+                  onTogglePoint={(pointId) =>
+                    setCheckedPoints((prev) => ({
+                      ...prev,
+                      [pointId]: !prev[pointId],
+                    }))
+                  }
+                  onSelectStage={(nextStage) => {
+                    setActiveCallStage(nextStage);
+                    setCheckedPoints({});
+                  }}
+                  onCopyFeedback={onNotify}
+                />
               </div>
 
               {/* Right: Live Call Recording, Transcript Captions & Outcome */}
               <div className="lg:col-span-5 space-y-4">
-                <div className="rounded-xl border border-red-200 dark:border-red-900/60 bg-red-50/50 dark:bg-[#1B1313] p-4 space-y-3">
+                <div className="rounded-xl dark:rounded-xs border border-red-200 dark:border-zinc-700 bg-red-50/50 dark:bg-[#0E0E0E] p-4 space-y-3">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
                       <span
                         className={`w-2.5 h-2.5 rounded-full ${
                           audioRecordState === 'recording'
-                            ? 'bg-[#B91C1C] animate-pulse'
-                            : 'bg-amber-500'
+                            ? 'bg-[#B91C1C] dark:bg-white animate-pulse'
+                            : 'bg-amber-500 dark:bg-zinc-500'
                         }`}
                       />
                       <span className="text-xs font-bold text-neutral-900 dark:text-white">
@@ -2298,23 +2486,56 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           : 'Audio Recorder Paused / Unavailable'}
                       </span>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        isDictating ? stopSpeechRecognition() : startSpeechRecognition(false)
-                      }
-                      className={`min-h-[34px] px-2.5 py-1 rounded-md text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer ${
-                        isDictating
-                          ? 'bg-[#B91C1C] text-white'
-                          : 'bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200'
-                      }`}
-                    >
-                      {isDictating ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
-                      {isDictating ? 'Stop Live Captions' : 'Live Captions'}
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={
+                          Boolean(syncingNotesCrmIds[activeCallAccount.crmId]) ||
+                          !callDebriefNote.trim()
+                        }
+                        onClick={() => {
+                          setAccountNotesDraft(callDebriefNote);
+                          triggerBackgroundNotesSync(
+                            activeCallAccount,
+                            callDebriefNote,
+                            'live call notes'
+                          );
+                        }}
+                        className="min-h-[34px] px-2.5 py-1 rounded-md dark:rounded-xs border border-red-200 dark:border-zinc-700 bg-white dark:bg-[#171717] text-[11px] font-semibold text-[#B91C1C] dark:text-white hover:bg-red-50 dark:hover:bg-zinc-900 dark:hover:border-white disabled:opacity-45 inline-flex items-center gap-1 cursor-pointer transition-colors"
+                      >
+                        {syncingNotesCrmIds[activeCallAccount.crmId] ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : syncedNotesCrmIds[activeCallAccount.crmId] ? (
+                          <CheckCircle2 className="w-3 h-3" />
+                        ) : (
+                          <RefreshCw className="w-3 h-3" />
+                        )}
+                        <span>
+                          {syncingNotesCrmIds[activeCallAccount.crmId]
+                            ? 'Syncing...'
+                            : syncedNotesCrmIds[activeCallAccount.crmId]
+                              ? 'Synced'
+                              : 'Sync Notes'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isDictating ? stopSpeechRecognition() : startSpeechRecognition(false)
+                        }
+                        className={`min-h-[34px] px-2.5 py-1 rounded-md dark:rounded-xs text-[11px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${
+                          isDictating
+                            ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black'
+                            : 'bg-white dark:bg-[#171717] border border-neutral-300 dark:border-zinc-700 dark:hover:border-white text-neutral-700 dark:text-zinc-200'
+                        }`}
+                      >
+                        {isDictating ? <MicOff className="w-3 h-3" /> : <Mic className="w-3 h-3" />}
+                        {isDictating ? 'Stop Live Captions' : 'Live Captions'}
+                      </button>
+                    </div>
                   </div>
 
-                  <p className="text-[11px] text-neutral-600 dark:text-neutral-400 leading-relaxed">
+                  <p className="text-[11px] text-neutral-600 dark:text-zinc-400 leading-relaxed">
                     When you end this call, your recorded audio is transcribed on the server and spoken details (contact name, email, phone, county, trade, job value, issues) are automatically routed into an Approval Screen before updating records or sending email.
                   </p>
 
@@ -2323,12 +2544,12 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     value={callDebriefNote}
                     onChange={(e) => setCallDebriefNote(e.target.value)}
                     placeholder="Live speech captions appear here automatically, or type notes while talking (e.g., spoke with Sarah Miller, sarah@company.com, avg job $32,000, interested in Hamilton County hold)..."
-                    className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-3 py-2 text-xs sm:text-sm text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-red-500"
+                    className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-3 py-2 text-xs sm:text-sm text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                   />
 
                   {/* Optional Audio Upload for Phone Call Recordings */}
                   <div className="flex items-center justify-between gap-2 pt-1">
-                    <label className="text-[11px] font-semibold text-[#B91C1C] dark:text-red-400 hover:underline inline-flex items-center gap-1.5 cursor-pointer">
+                    <label className="text-[11px] font-semibold text-[#B91C1C] dark:text-white hover:underline inline-flex items-center gap-1.5 cursor-pointer">
                       <Upload className="w-3.5 h-3.5" />
                       <span>
                         {uploadedAudioFile
@@ -2350,7 +2571,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       <button
                         type="button"
                         onClick={() => setUploadedAudioFile(null)}
-                        className="text-[11px] text-neutral-500 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
+                        className="text-[11px] text-neutral-500 dark:text-zinc-400 hover:text-neutral-900 dark:hover:text-white cursor-pointer"
                       >
                         Clear
                       </button>
@@ -2360,7 +2581,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
                 {/* Call Outcome */}
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                  <div className="text-xs font-semibold text-neutral-700 dark:text-zinc-300 dark:font-mono-tabular dark:uppercase dark:text-[11px]">
                     Call Outcome
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
@@ -2377,10 +2598,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         key={key}
                         type="button"
                         onClick={() => setCallOutcome(key)}
-                        className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold text-left cursor-pointer border transition-colors ${
+                        className={`min-h-[38px] px-3 py-1.5 rounded-lg dark:rounded-xs text-xs font-semibold text-left cursor-pointer border transition-colors ${
                           callOutcome === key
-                            ? 'bg-[#B91C1C] border-[#B91C1C] text-white'
-                            : 'bg-neutral-50 dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-300'
+                            ? 'bg-[#B91C1C] border-[#B91C1C] text-white dark:bg-white dark:border-white dark:text-black'
+                            : 'bg-neutral-50 dark:bg-[#0E0E0E] border-neutral-200 dark:border-zinc-800 text-neutral-700 dark:text-zinc-300 dark:hover:border-zinc-600'
                         }`}
                       >
                         {label}
@@ -2390,14 +2611,14 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 </div>
 
                 {/* Quick Territory Hold Checkbox */}
-                <label className="flex items-start gap-2.5 p-3 rounded-lg border border-neutral-200 dark:border-neutral-800 cursor-pointer">
+                <label className="flex items-start gap-2.5 p-3 rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-800 dark:bg-[#0E0E0E] cursor-pointer">
                   <input
                     type="checkbox"
                     checked={markSlotPendingOnEnd}
                     onChange={(e) => setMarkSlotPendingOnEnd(e.target.checked)}
-                    className="mt-0.5 accent-[#B91C1C]"
+                    className="mt-0.5 accent-[#B91C1C] dark:accent-white"
                   />
-                  <span className="text-xs text-neutral-700 dark:text-neutral-300 leading-relaxed">
+                  <span className="text-xs text-neutral-700 dark:text-zinc-300 leading-relaxed">
                     Mark an open <strong>{activeCallAccount.county} County</strong> exclusive slot
                     as <strong>Pending</strong> in Territory Map (reviewed in Approval Drawer).
                   </span>
@@ -2406,7 +2627,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => void handleEndCallAndProcess()}
-                  className="w-full min-h-[48px] px-5 py-3 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-sm"
+                  className="w-full min-h-[48px] px-5 py-3 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-sm font-semibold inline-flex items-center justify-center gap-2 cursor-pointer transition-colors shadow-sm"
                 >
                   <PhoneOff className="w-4 h-4" />
                   End Call, Transcribe &amp; Route Intake
@@ -2422,15 +2643,15 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
         <div
           role="status"
           aria-live="polite"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-4"
         >
-          <div className="bg-white dark:bg-[#181212] border border-red-200 dark:border-neutral-800 rounded-2xl max-w-md w-full p-6 text-center space-y-4 shadow-2xl">
-            <Loader2 className="w-8 h-8 text-[#B91C1C] dark:text-red-400 animate-spin mx-auto" />
+          <div className="bg-white dark:bg-[#0E0E0E] border border-red-200 dark:border-zinc-700 rounded-2xl dark:rounded-xs max-w-md w-full p-6 text-center space-y-4 shadow-2xl">
+            <Loader2 className="w-8 h-8 text-[#B91C1C] dark:text-white animate-spin mx-auto" />
             <div className="space-y-1">
               <h3 className="font-editorial text-lg font-bold text-neutral-900 dark:text-white">
                 {processingStatus}
               </h3>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              <p className="text-xs text-neutral-500 dark:text-zinc-400">
                 Verifying transcript, routing spoken intake details into CRM/ROI/Territory fields, and preparing your follow-up email for approval.
               </p>
             </div>
@@ -2444,12 +2665,12 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Approve Call Intake and Follow-Up"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
         >
-          <div className="bg-white dark:bg-[#140F0F] border border-red-200 dark:border-neutral-800 sm:rounded-2xl w-full max-w-5xl min-h-screen sm:min-h-0 sm:max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
-            <div className="px-5 py-4 bg-[#991B1B] dark:bg-[#7F1D1D] text-white flex items-center justify-between gap-3 shrink-0">
+          <div className="bg-white dark:bg-[#0B0B0B] border border-red-200 dark:border-zinc-700 sm:rounded-2xl dark:sm:rounded-xs w-full max-w-5xl min-h-screen sm:min-h-0 sm:max-h-[94vh] flex flex-col overflow-hidden shadow-2xl">
+            <div className="px-5 py-4 bg-[#991B1B] dark:bg-[#090909] dark:border-b-2 dark:border-white text-white flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
-                <div className="flex items-center gap-2 text-xs text-red-100">
+                <div className="flex items-center gap-2 text-xs text-red-100 dark:text-zinc-400">
                   <Sparkles className="w-3.5 h-3.5" />
                   <span>Post-Call Intake Routing &amp; Follow-Up Approval</span>
                   <span>·</span>
@@ -2457,11 +2678,11 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     {formatDuration(pendingApproval.durationSeconds)}
                   </span>
                 </div>
-                <h3 className="font-editorial text-lg font-black truncate mt-0.5">
+                <h3 className="font-editorial text-lg font-black truncate mt-0.5 text-white">
                   {pendingApproval.account.company}
                 </h3>
               </div>
-              <span className="text-[11px] font-semibold px-2.5 py-1 rounded bg-white/15 whitespace-nowrap">
+              <span className="text-[11px] font-semibold dark:font-mono-tabular px-2.5 py-1 rounded dark:rounded-xs bg-white/15 dark:bg-[#171717] dark:border dark:border-zinc-700 whitespace-nowrap">
                 {pendingApproval.transcriptionMethod === 'gemini-audio'
                   ? 'Verified Audio Transcript'
                   : pendingApproval.transcriptionMethod === 'live-speech'
@@ -2472,7 +2693,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
             <div className="flex-1 overflow-y-auto p-5 space-y-5">
               {processingError && (
-                <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-4 py-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                <div className="rounded-lg dark:rounded-xs border border-amber-300 dark:border-zinc-700 bg-amber-50 dark:bg-[#141414] px-4 py-3 text-xs text-amber-900 dark:text-zinc-200 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
                   <span>{processingError}</span>
                 </div>
@@ -2483,11 +2704,11 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 <div className="lg:col-span-6 space-y-4">
                   <div className="space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <label className="text-xs font-bold uppercase tracking-wide text-neutral-600 dark:text-neutral-400">
+                      <label className="text-xs font-bold uppercase tracking-wide text-neutral-600 dark:text-zinc-400 dark:font-mono-tabular">
                         Verified Call Transcript
                       </label>
                       <div className="flex items-center gap-3">
-                        <label className="text-xs font-semibold text-[#B91C1C] dark:text-red-400 hover:underline inline-flex items-center gap-1 cursor-pointer">
+                        <label className="text-xs font-semibold text-[#B91C1C] dark:text-white hover:underline inline-flex items-center gap-1 cursor-pointer">
                           <FileAudio className="w-3.5 h-3.5" />
                           <span>Upload Audio</span>
                           <input
@@ -2505,7 +2726,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           type="button"
                           disabled={retranscribing}
                           onClick={() => void handleReExtractFromEditedTranscript()}
-                          className="text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:text-[#B91C1C] dark:hover:text-red-400 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                          className="text-xs font-semibold text-neutral-700 dark:text-zinc-300 hover:text-[#B91C1C] dark:hover:text-white inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                         >
                           <RefreshCw
                             className={`w-3.5 h-3.5 ${retranscribing ? 'animate-spin' : ''}`}
@@ -2522,17 +2743,17 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           prev ? { ...prev, transcript: e.target.value } : null
                         )
                       }
-                      className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2 text-xs text-neutral-900 dark:text-white leading-relaxed outline-none focus:border-[#B91C1C]"
+                      className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2 text-xs text-neutral-900 dark:text-white leading-relaxed outline-none focus:border-[#B91C1C] dark:focus:border-white"
                     />
                   </div>
 
                   {/* Auto-Routed Intake Fields Checklist */}
-                  <div className="rounded-xl border border-red-100 dark:border-neutral-800 bg-neutral-50/70 dark:bg-[#181212] p-4 space-y-3">
+                  <div className="rounded-xl dark:rounded-xs border border-red-100 dark:border-zinc-800 bg-neutral-50/70 dark:bg-[#0E0E0E] p-4 space-y-3">
                     <div>
                       <div className="text-xs font-bold text-neutral-900 dark:text-white">
                         Auto-Routed Intake Fields (Review Before Applying)
                       </div>
-                      <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      <p className="text-[11px] text-neutral-500 dark:text-zinc-400">
                         Checked fields automatically update the destination CRM, ROI Calculator, Territory Map, or Field Capture card.
                       </p>
                     </div>
@@ -2548,9 +2769,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyDecisionMaker: e.target.checked } : null
                             )
                           }
-                          className="accent-[#B91C1C]"
+                          className="accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="w-28 shrink-0 text-neutral-500 dark:text-neutral-400">
+                        <span className="w-28 shrink-0 text-neutral-500 dark:text-zinc-400">
                           Decision Maker
                         </span>
                         <input
@@ -2568,7 +2789,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 : null
                             )
                           }
-                          className="flex-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                          className="flex-1 rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                         />
                       </div>
 
@@ -2582,9 +2803,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyPhone: e.target.checked } : null
                             )
                           }
-                          className="accent-[#B91C1C]"
+                          className="accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="w-28 shrink-0 text-neutral-500 dark:text-neutral-400">
+                        <span className="w-28 shrink-0 text-neutral-500 dark:text-zinc-400">
                           Phone (CRM)
                         </span>
                         <input
@@ -2602,7 +2823,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 : null
                             )
                           }
-                          className="flex-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 font-mono-tabular text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                          className="flex-1 rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 font-mono-tabular text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                         />
                       </div>
 
@@ -2616,9 +2837,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyEmail: e.target.checked } : null
                             )
                           }
-                          className="accent-[#B91C1C]"
+                          className="accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="w-28 shrink-0 text-neutral-500 dark:text-neutral-400">
+                        <span className="w-28 shrink-0 text-neutral-500 dark:text-zinc-400">
                           Email (CRM/Gmail)
                         </span>
                         <input
@@ -2636,7 +2857,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 : null
                             )
                           }
-                          className="flex-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                          className="flex-1 rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                         />
                       </div>
 
@@ -2650,9 +2871,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyCounty: e.target.checked } : null
                             )
                           }
-                          className="accent-[#B91C1C]"
+                          className="accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="w-28 shrink-0 text-neutral-500 dark:text-neutral-400">
+                        <span className="w-28 shrink-0 text-neutral-500 dark:text-zinc-400">
                           County (CRM)
                         </span>
                         <select
@@ -2668,7 +2889,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 : null
                             )
                           }
-                          className="flex-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                          className="flex-1 rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                         >
                           <option value="">Keep ({pendingApproval.account.county})</option>
                           {COUNTIES.map((c) => (
@@ -2689,9 +2910,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyDealValue: e.target.checked } : null
                             )
                           }
-                          className="accent-[#B91C1C]"
+                          className="accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="w-28 shrink-0 text-neutral-500 dark:text-neutral-400">
+                        <span className="w-28 shrink-0 text-neutral-500 dark:text-zinc-400">
                           Avg Job $ (ROI)
                         </span>
                         <input
@@ -2712,7 +2933,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 : null
                             );
                           }}
-                          className="flex-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 font-mono-tabular text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                          className="flex-1 rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 font-mono-tabular text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                         />
                       </div>
 
@@ -2726,9 +2947,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyAuditNote: e.target.checked } : null
                             )
                           }
-                          className="mt-1 accent-[#B91C1C]"
+                          className="mt-1 accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="w-28 shrink-0 pt-1 text-neutral-500 dark:text-neutral-400">
+                        <span className="w-28 shrink-0 pt-1 text-neutral-500 dark:text-zinc-400">
                           Audit Note
                         </span>
                         <input
@@ -2746,7 +2967,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 : null
                             )
                           }
-                          className="flex-1 rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                          className="flex-1 rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                         />
                       </div>
 
@@ -2760,9 +2981,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                               prev ? { ...prev, applyHoldCounty: e.target.checked } : null
                             )
                           }
-                          className="accent-[#B91C1C]"
+                          className="accent-[#B91C1C] dark:accent-white"
                         />
-                        <span className="text-neutral-700 dark:text-neutral-200">
+                        <span className="text-neutral-700 dark:text-zinc-200">
                           Hold open <strong>{pendingApproval.county || pendingApproval.account.county} County</strong> slot as <strong>Pending</strong> in Territory Map
                         </span>
                       </label>
@@ -2778,9 +2999,9 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 prev ? { ...prev, applyCreateIssue: e.target.checked } : null
                               )
                             }
-                            className="accent-[#B91C1C]"
+                            className="accent-[#B91C1C] dark:accent-white"
                           />
-                          <span className="text-neutral-700 dark:text-neutral-200">
+                          <span className="text-neutral-700 dark:text-zinc-200">
                             Route Pain Point into <strong>Field Capture Issue Card</strong>
                           </span>
                         </label>
@@ -2794,7 +3015,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                                 prev ? { ...prev, issueHeadline: e.target.value } : null
                               )
                             }
-                            className="w-full rounded border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-[#110D0D] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                            className="w-full rounded dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-white dark:bg-[#070707] px-2.5 py-1.5 text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                           />
                         )}
                       </div>
@@ -2805,31 +3026,96 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 {/* Right Column: Prepared Same-Thread Follow-Up Email for Approval */}
                 <div className="lg:col-span-6 space-y-3 flex flex-col">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold uppercase tracking-wide text-[#B91C1C] dark:text-red-400">
+                    <span className="text-xs font-bold uppercase tracking-wide text-[#B91C1C] dark:text-white dark:font-mono-tabular">
                       Prepared Follow-Up Email (Awaiting Approval)
                     </span>
-                    <span className="text-[11px] font-mono-tabular text-neutral-500 dark:text-neutral-400">
+                    <span className="text-[11px] font-mono-tabular text-neutral-500 dark:text-zinc-400">
                       Zero Em Dashes
                     </span>
                   </div>
 
                   {pendingApproval.account.gmailThreadId || pendingApproval.account.threadSubject ? (
-                    <div className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/25 px-3 py-2 text-xs text-[#991B1B] dark:text-red-300 flex items-center gap-2">
-                      <Link2 className="w-4 h-4 shrink-0" />
+                    <div className="rounded-lg dark:rounded-xs border border-red-200 dark:border-zinc-700 bg-red-50/70 dark:bg-[#141414] px-3 py-2 text-xs text-[#991B1B] dark:text-zinc-200 flex items-center gap-2">
+                      <Link2 className="w-4 h-4 shrink-0 dark:text-white" />
                       <span>
                         Thread locked: will reply inside existing thread{' '}
                         <strong>“{pendingApproval.account.threadSubject}”</strong>
                       </span>
                     </div>
                   ) : (
-                    <div className="rounded-lg border border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#181212] px-3 py-2 text-xs text-neutral-600 dark:text-neutral-400">
+                    <div className="rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-800 bg-neutral-50 dark:bg-[#0E0E0E] px-3 py-2 text-xs text-neutral-600 dark:text-zinc-400">
                       This subject will become the permanent canonical Gmail thread for{' '}
                       <strong>{pendingApproval.account.company}</strong>.
                     </div>
                   )}
 
+                  <FollowUpTemplateLibrary
+                    context={{
+                      contactName: pendingApproval.decisionMaker || pendingApproval.account.decisionMaker,
+                      companyName: pendingApproval.account.company,
+                      county: pendingApproval.county || pendingApproval.account.county,
+                      trade: pendingApproval.vertical || pendingApproval.account.vertical,
+                      auditFinding: pendingApproval.account.auditFinding,
+                      estimatedDealValue:
+                        pendingApproval.estimatedDealValue ||
+                        pendingApproval.account.estimatedDealValue ||
+                        pendingApproval.account.preBuildValue,
+                      captureMinutes: latestCaptureMinutes,
+                    }}
+                    currentSubject={pendingApproval.followUpSubject}
+                    currentBody={pendingApproval.followUpBody}
+                    isThreadLocked={Boolean(pendingApproval.account.threadSubject)}
+                    defaultCategory={defaultTemplateCategoryForStage(pendingApproval.stage)}
+                    compact
+                    onApplyTemplate={({ subject, body }) => {
+                      setPendingApproval((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              followUpSubject: prev.account.threadSubject
+                                ? prev.followUpSubject
+                                : stripEmDashes(subject),
+                              followUpBody: stripEmDashes(
+                                prev.scheduledInvite
+                                  ? upsertInviteIntoEmailBody(body, prev.scheduledInvite)
+                                  : body
+                              ),
+                            }
+                          : null
+                      );
+                    }}
+                    onNotify={onNotify}
+                  />
+
+                  <MeetingSchedulerPanel
+                    companyName={pendingApproval.account.company}
+                    contactName={pendingApproval.decisionMaker || pendingApproval.account.decisionMaker}
+                    county={pendingApproval.county || pendingApproval.account.county}
+                    trade={pendingApproval.vertical || pendingApproval.account.vertical}
+                    prospectEmail={pendingApproval.email || pendingApproval.account.email}
+                    connectedEmail={connectedGmailEmail}
+                    isConnecting={isConnectingGmail}
+                    onConnectWorkspace={onConnectGmail}
+                    bookedInvite={pendingApproval.scheduledInvite ?? null}
+                    compact
+                    onInviteBooked={(invite) => {
+                      setPendingApproval((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              scheduledInvite: invite,
+                              followUpBody: stripEmDashes(
+                                upsertInviteIntoEmailBody(prev.followUpBody, invite)
+                              ),
+                            }
+                          : null
+                      );
+                    }}
+                    onNotify={onNotify}
+                  />
+
                   <div className="space-y-1">
-                    <label className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                    <label className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
                       Subject Line
                     </label>
                     <input
@@ -2841,12 +3127,12 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           prev ? { ...prev, followUpSubject: stripEmDashes(e.target.value) } : null
                         )
                       }
-                      className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2 text-xs font-semibold text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] read-only:opacity-80"
+                      className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2 text-xs font-semibold text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white read-only:opacity-80"
                     />
                   </div>
 
                   <div className="space-y-1 flex-1 flex flex-col">
-                    <label className="text-xs font-semibold text-neutral-700 dark:text-neutral-300">
+                    <label className="text-xs font-semibold text-neutral-700 dark:text-zinc-300">
                       Email Message Body
                     </label>
                     <textarea
@@ -2857,7 +3143,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           prev ? { ...prev, followUpBody: stripEmDashes(e.target.value) } : null
                         )
                       }
-                      className="w-full flex-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2.5 text-sm text-neutral-900 dark:text-white leading-relaxed outline-none focus:border-[#B91C1C]"
+                      className="w-full flex-1 rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2.5 text-sm text-neutral-900 dark:text-white leading-relaxed outline-none focus:border-[#B91C1C] dark:focus:border-white"
                     />
                   </div>
                 </div>
@@ -2865,11 +3151,11 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
             </div>
 
             {/* Approval Action Footer */}
-            <div className="px-5 py-4 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-[#181212] flex flex-wrap items-center justify-between gap-3 shrink-0">
+            <div className="px-5 py-4 border-t border-neutral-200 dark:border-zinc-800 bg-neutral-50 dark:bg-[#0E0E0E] flex flex-wrap items-center justify-between gap-3 shrink-0">
               <button
                 type="button"
                 onClick={() => setPendingApproval(null)}
-                className="min-h-[42px] px-4 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-900 cursor-pointer"
+                className="min-h-[42px] px-4 py-2 rounded-lg dark:rounded-xs border border-neutral-300 dark:border-zinc-700 dark:hover:border-white text-xs font-semibold text-neutral-700 dark:text-zinc-300 hover:bg-neutral-100 dark:hover:bg-zinc-900 cursor-pointer"
               >
                 Discard
               </button>
@@ -2877,7 +3163,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => commitApprovedIntake(false)}
-                  className="min-h-[44px] px-4 py-2 rounded-lg border border-[#B91C1C] text-[#B91C1C] dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                  className="min-h-[44px] px-4 py-2 rounded-lg dark:rounded-xs border border-[#B91C1C] dark:border-zinc-500 text-[#B91C1C] dark:text-white hover:bg-red-50 dark:hover:bg-zinc-900 dark:hover:border-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                 >
                   <CheckCircle2 className="w-4 h-4" />
                   Approve Intake &amp; Start 15m Timer
@@ -2885,7 +3171,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 <button
                   type="button"
                   onClick={() => commitApprovedIntake(true)}
-                  className="min-h-[44px] px-5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                  className="min-h-[44px] px-5 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                 >
                   <Send className="w-4 h-4" />
                   Approve Intake &amp; Review Gmail Send
@@ -2902,15 +3188,15 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
           role="dialog"
           aria-modal="true"
           aria-label="Send Same-Thread Follow-Up"
-          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-0 sm:p-4 overflow-y-auto"
         >
-          <div className="bg-white dark:bg-[#140F0F] border border-red-200 dark:border-neutral-800 sm:rounded-2xl w-full max-w-2xl min-h-screen sm:min-h-0 sm:max-h-[92vh] overflow-hidden shadow-2xl flex flex-col">
-            <div className="px-5 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between gap-2">
+          <div className="bg-white dark:bg-[#0B0B0B] border border-red-200 dark:border-zinc-700 sm:rounded-2xl dark:sm:rounded-xs w-full max-w-3xl min-h-screen sm:min-h-0 sm:max-h-[92vh] overflow-hidden shadow-2xl flex flex-col">
+            <div className="px-5 py-4 border-b border-neutral-200 dark:border-zinc-800 flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <h3 className="font-editorial text-base font-bold text-neutral-900 dark:text-white truncate">
                   Same-Thread Follow-Up · {shareModalLog.company}
                 </h3>
-                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                <p className="text-xs text-neutral-500 dark:text-zinc-400">
                   {shareModalLog.contact} · {shareModalLog.county} County
                 </p>
               </div>
@@ -2918,10 +3204,11 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 type="button"
                 onClick={() => {
                   setConfirmSendOpen(false);
+                  setShareScheduledInvite(null);
                   setShareModalLogId(null);
                 }}
                 aria-label="Close composer"
-                className="w-9 h-9 rounded-lg text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-900 inline-flex items-center justify-center cursor-pointer"
+                className="w-9 h-9 rounded-lg dark:rounded-xs text-neutral-500 dark:text-zinc-400 hover:bg-neutral-100 dark:hover:bg-zinc-900 dark:hover:text-white inline-flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -2929,10 +3216,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
             <div className="flex-1 overflow-y-auto p-5 space-y-4">
               {/* Thread Lock Banner */}
-              <div className="rounded-lg border border-red-200 dark:border-red-900/50 bg-red-50/70 dark:bg-red-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="rounded-lg dark:rounded-xs border border-red-200 dark:border-zinc-700 bg-red-50/70 dark:bg-[#141414] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 min-w-0">
-                  <Link2 className="w-4 h-4 text-[#B91C1C] dark:text-red-400 shrink-0" />
-                  <span className="text-neutral-800 dark:text-neutral-200">
+                  <Link2 className="w-4 h-4 text-[#B91C1C] dark:text-white shrink-0" />
+                  <span className="text-neutral-800 dark:text-zinc-200">
                     {lookingUpThread ? (
                       'Checking Gmail for existing prospect thread...'
                     ) : resolvedThread ? (
@@ -2945,14 +3232,14 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                   </span>
                 </div>
                 {shareModalAccount?.lastEmailSentAt && (
-                  <span className="font-mono-tabular text-[11px] text-[#B91C1C] dark:text-red-300">
+                  <span className="font-mono-tabular text-[11px] text-[#B91C1C] dark:text-zinc-300">
                     Last sent {formatRelativeElapsed(shareModalAccount.lastEmailSentAt, nowMs)}
                   </span>
                 )}
               </div>
 
               {sendEmailError && (
-                <div className="rounded-lg border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3.5 py-2.5 text-xs text-red-800 dark:text-red-300">
+                <div className="rounded-lg dark:rounded-xs border border-red-300 dark:border-white bg-red-50 dark:bg-[#171717] px-3.5 py-2.5 text-xs text-red-800 dark:text-white">
                   {sendEmailError}
                 </div>
               )}
@@ -2960,7 +3247,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
               {/* Recipient Email & Gmail Connection */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+                  <label className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">
                     Prospect Email
                   </label>
                   <input
@@ -2968,11 +3255,11 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     value={shareToEmail}
                     onChange={(e) => setShareToEmail(e.target.value)}
                     placeholder="owner@company.com"
-                    className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2 text-xs text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C]"
+                    className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2 text-xs text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+                  <label className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">
                     Subject {resolvedThread ? '(Locked to Thread)' : ''}
                   </label>
                   <input
@@ -2980,7 +3267,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                     value={shareSubject}
                     readOnly={Boolean(resolvedThread)}
                     onChange={(e) => setShareSubject(stripEmDashes(e.target.value))}
-                    className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2 text-xs font-semibold text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] read-only:opacity-80"
+                    className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2 text-xs font-semibold text-neutral-900 dark:text-white outline-none focus:border-[#B91C1C] dark:focus:border-white read-only:opacity-80"
                   />
                 </div>
               </div>
@@ -2988,7 +3275,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
               {/* Mood & Proficiency Quick Tone Regeneration */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+                  <div className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">
                     Client Mood
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -2997,10 +3284,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => regenerateShareDraft(shareModalLog, m.id, shareProficiency)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-md dark:rounded-xs text-xs font-medium cursor-pointer transition-colors ${
                           shareMood === m.id
-                            ? 'bg-[#B91C1C] text-white'
-                            : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400'
+                            ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black dark:font-semibold'
+                            : 'bg-neutral-100 dark:bg-[#141414] text-neutral-600 dark:text-zinc-400 dark:hover:text-white'
                         }`}
                       >
                         {m.label}
@@ -3010,7 +3297,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 </div>
 
                 <div className="space-y-1.5">
-                  <div className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+                  <div className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">
                     Work Style
                   </div>
                   <div className="flex flex-wrap gap-1.5">
@@ -3019,10 +3306,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         key={p.id}
                         type="button"
                         onClick={() => regenerateShareDraft(shareModalLog, shareMood, p.id)}
-                        className={`px-2.5 py-1 rounded-md text-xs font-medium cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-md dark:rounded-xs text-xs font-medium cursor-pointer transition-colors ${
                           shareProficiency === p.id
-                            ? 'bg-neutral-900 text-white dark:bg-white dark:text-neutral-900'
-                            : 'bg-neutral-100 dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400'
+                            ? 'bg-neutral-900 text-white dark:bg-white dark:text-black dark:font-semibold'
+                            : 'bg-neutral-100 dark:bg-[#141414] text-neutral-600 dark:text-zinc-400 dark:hover:text-white'
                         }`}
                       >
                         {p.label}
@@ -3032,28 +3319,76 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                 </div>
               </div>
 
+              {/* Reusable Categorized Follow-Up Email Template Library */}
+              <FollowUpTemplateLibrary
+                context={{
+                  contactName: shareModalLog.contact || shareModalAccount?.decisionMaker,
+                  companyName: shareModalLog.company,
+                  county: shareModalLog.county,
+                  trade: shareModalLog.trade,
+                  auditFinding: shareModalAccount?.auditFinding,
+                  estimatedDealValue:
+                    shareModalAccount?.estimatedDealValue || shareModalAccount?.preBuildValue,
+                  captureMinutes: latestCaptureMinutes,
+                }}
+                currentSubject={shareSubject}
+                currentBody={shareTextDraft}
+                isThreadLocked={Boolean(resolvedThread)}
+                defaultCategory={defaultTemplateCategoryForStage(shareModalLog.stage)}
+                onApplyTemplate={({ subject, body }) => {
+                  if (!resolvedThread) {
+                    setShareSubject(stripEmDashes(subject));
+                  }
+                  const merged = shareScheduledInvite
+                    ? upsertInviteIntoEmailBody(body, shareScheduledInvite)
+                    : body;
+                  setShareTextDraft(stripEmDashes(merged));
+                }}
+                onNotify={onNotify}
+              />
+
+              {/* Google Calendar Meeting Scheduler (inserts invite directly into this Gmail thread) */}
+              <MeetingSchedulerPanel
+                companyName={shareModalLog.company}
+                contactName={shareModalLog.contact || shareModalAccount?.decisionMaker}
+                county={shareModalLog.county}
+                trade={shareModalLog.trade}
+                prospectEmail={shareToEmail}
+                connectedEmail={connectedGmailEmail}
+                isConnecting={isConnectingGmail}
+                onConnectWorkspace={handleConnectGmailFromComposer}
+                bookedInvite={shareScheduledInvite}
+                onInviteBooked={(invite) => {
+                  setShareScheduledInvite(invite);
+                  setShareTextDraft((prev) =>
+                    stripEmDashes(upsertInviteIntoEmailBody(prev, invite))
+                  );
+                }}
+                onNotify={onNotify}
+              />
+
               <div className="space-y-1.5">
-                <label className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+                <label className="text-xs font-semibold text-neutral-600 dark:text-zinc-400">
                   Message Body (Editable · Zero Em Dashes)
                 </label>
                 <textarea
                   rows={8}
                   value={shareTextDraft}
                   onChange={(e) => setShareTextDraft(stripEmDashes(e.target.value))}
-                  className="w-full rounded-lg border border-neutral-200 dark:border-neutral-700 bg-neutral-50 dark:bg-[#110D0D] px-3 py-2.5 text-sm text-neutral-900 dark:text-white leading-relaxed outline-none focus:border-[#B91C1C]"
+                  className="w-full rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 bg-neutral-50 dark:bg-[#070707] px-3 py-2.5 text-sm text-neutral-900 dark:text-white leading-relaxed outline-none focus:border-[#B91C1C] dark:focus:border-white"
                 />
               </div>
 
               {/* Mandatory Send Confirmation Panel */}
               {confirmSendOpen && (
-                <div className="rounded-xl border-2 border-[#B91C1C] bg-red-50/90 dark:bg-red-950/40 p-4 space-y-3">
+                <div className="rounded-xl dark:rounded-xs border-2 border-[#B91C1C] dark:border-white bg-red-50/90 dark:bg-[#141414] p-4 space-y-3">
                   <div className="flex items-start gap-2.5">
-                    <ShieldCheck className="w-5 h-5 text-[#B91C1C] dark:text-red-400 shrink-0 mt-0.5" />
+                    <ShieldCheck className="w-5 h-5 text-[#B91C1C] dark:text-white shrink-0 mt-0.5" />
                     <div className="space-y-1 text-xs">
                       <div className="font-bold text-neutral-900 dark:text-white text-sm">
                         Confirm Gmail Send
                       </div>
-                      <p className="text-neutral-700 dark:text-neutral-200">
+                      <p className="text-neutral-700 dark:text-zinc-200">
                         Send this email from <strong>{connectedGmailEmail}</strong> to{' '}
                         <strong>{shareToEmail}</strong> with subject{' '}
                         <strong>
@@ -3061,11 +3396,19 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         </strong>
                         ?
                       </p>
-                      <p className="text-[11px] text-neutral-600 dark:text-neutral-400">
+                      <p className="text-[11px] text-neutral-600 dark:text-zinc-400">
                         {resolvedThread
                           ? `Mode: Replying inside existing Gmail thread (${resolvedThread.threadId.slice(0, 10)}...).`
                           : 'Mode: Starting a new canonical Gmail thread for this account.'}
                       </p>
+                      {shareScheduledInvite && (
+                        <p className="text-[11px] font-medium text-[#991B1B] dark:text-white flex items-center gap-1.5 pt-0.5">
+                          <Calendar className="w-3.5 h-3.5 shrink-0" />
+                          <span>
+                            Calendar invite attached ({formatMeetingDateRange(shareScheduledInvite)}) with invite.ics inside this Gmail thread.
+                          </span>
+                        </p>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center justify-end gap-2">
@@ -3073,7 +3416,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       type="button"
                       disabled={sendingEmail}
                       onClick={() => setConfirmSendOpen(false)}
-                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-300 cursor-pointer"
+                      className="min-h-[38px] px-3.5 py-1.5 rounded-lg dark:rounded-xs border border-neutral-300 dark:border-zinc-700 dark:hover:border-white text-xs font-semibold text-neutral-700 dark:text-zinc-300 cursor-pointer"
                     >
                       Cancel
                     </button>
@@ -3081,7 +3424,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       type="button"
                       disabled={sendingEmail}
                       onClick={() => void handleConfirmedGmailSend()}
-                      className="min-h-[40px] px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                      className="min-h-[40px] px-4 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60 transition-colors"
                     >
                       {sendingEmail ? (
                         <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -3096,7 +3439,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
 
               {/* Composer Actions */}
               {!confirmSendOpen && (
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-neutral-200 dark:border-zinc-800">
                   <div className="flex flex-wrap items-center gap-2">
                     <button
                       type="button"
@@ -3106,7 +3449,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                           'Follow-up message copied.'
                         )
                       }
-                      className="min-h-[40px] px-3.5 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-900 inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg dark:rounded-xs border border-neutral-300 dark:border-zinc-700 dark:hover:border-white text-xs font-semibold text-neutral-700 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-zinc-900 inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Copy className="w-3.5 h-3.5" /> Copy
                     </button>
@@ -3121,7 +3464,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         });
                         onNotify('Opened mail client & marked follow-up sent.');
                       }}
-                      className="min-h-[40px] px-3.5 py-2 rounded-lg border border-neutral-300 dark:border-neutral-700 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-900 inline-flex items-center gap-1.5"
+                      className="min-h-[40px] px-3.5 py-2 rounded-lg dark:rounded-xs border border-neutral-300 dark:border-zinc-700 dark:hover:border-white text-xs font-semibold text-neutral-700 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-zinc-900 inline-flex items-center gap-1.5 transition-colors"
                     >
                       <Mail className="w-3.5 h-3.5" /> Mail App
                     </a>
@@ -3132,10 +3475,10 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                       type="button"
                       disabled={isConnectingGmail}
                       onClick={() => void handleConnectGmailFromComposer()}
-                      className="min-h-[42px] px-4 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="min-h-[42px] px-4 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
                     >
                       <Mail className="w-3.5 h-3.5" />
-                      {isConnectingGmail ? 'Connecting Gmail...' : 'Connect Gmail to Send'}
+                      {isConnectingGmail ? 'Connecting Workspace...' : 'Connect Gmail & Calendar'}
                     </button>
                   ) : (
                     <button
@@ -3148,7 +3491,7 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
                         setSendEmailError(null);
                         setConfirmSendOpen(true);
                       }}
-                      className="min-h-[42px] px-5 py-2 rounded-lg bg-[#B91C1C] hover:bg-[#991B1B] text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                      className="min-h-[42px] px-5 py-2 rounded-lg dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer shadow-xs transition-colors"
                     >
                       <Send className="w-3.5 h-3.5" />
                       {resolvedThread ? 'Review & Reply in Same Thread' : 'Review & Send via Gmail'}
@@ -3159,6 +3502,18 @@ export const CallsWorkspace: React.FC<CallsWorkspaceProps> = ({
             </div>
           </div>
         </div>
+      )}
+      {crmExportOpen && (
+        <CrmExportModal
+          open={crmExportOpen}
+          onClose={() => setCrmExportOpen(false)}
+          accounts={accounts}
+          callLogs={callLogs}
+          progressByCrmId={progressByCrmId}
+          defaultScope={subView === 'logs' ? 'callLogs' : 'accountsWithCalls'}
+          onMarkAccountsExported={onMarkAccountsExported}
+          onNotify={onNotify}
+        />
       )}
     </div>
   );

@@ -40,6 +40,8 @@
         "threadStartedAt": { "type": "string", "maxLength": 64 },
         "lastEmailSentAt": { "type": "string", "maxLength": 64 },
         "emailCount": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 6000, "description": "Synced call notes pushed to the connected account record." },
+        "notesSyncedAt": { "type": "string", "maxLength": 64, "description": "ISO timestamp of the latest notes sync." },
         "isCustomLead": { "type": "boolean" },
         "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -69,6 +71,7 @@
         "followUpDraftBody": { "type": "string", "maxLength": 6000 },
         "gmailThreadId": { "type": "string", "maxLength": 200 },
         "gmailMessageId": { "type": "string", "maxLength": 300 },
+        "extractedSummary": { "type": "string", "maxLength": 1500 },
         "mood": { "type": "string", "enum": ["busy", "skeptical", "overwhelmed", "readyToMove"] },
         "proficiency": { "type": "string", "enum": ["fieldOwnerSimple", "hasOfficeManager", "systemsSavvy"] },
         "callerUid": { "type": "string", "minLength": 1, "maxLength": 128 },

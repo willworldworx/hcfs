@@ -1,9 +1,8 @@
 export type NavTab =
-  | 'calls'
-  | 'territories'
-  | 'capture'
-  | 'roi'
   | 'training'
+  | 'territories'
+  | 'calls'
+  | 'capture'
   | 'portfolio'
   | 'team';
 
@@ -82,6 +81,8 @@ export interface AuditedAccount {
   threadStartedAt?: string;
   lastEmailSentAt?: string;
   emailCount?: number;
+  notes?: string;
+  notesSyncedAt?: string;
 }
 
 export interface AccountProgress {
@@ -119,6 +120,24 @@ export interface ExtractedCallIntake {
   };
   followUpSubject: string;
   followUpBody: string;
+}
+
+export interface StructuredCallSummary {
+  overview: string;
+  projectInterest: {
+    level: string;
+    detail: string;
+  };
+  budgetStatus: {
+    status: string;
+    detail: string;
+  };
+  decisionTimeline: {
+    window: string;
+    detail: string;
+  };
+  keyPainPoints: string[];
+  nextSteps: string[];
 }
 
 export interface CallLog {

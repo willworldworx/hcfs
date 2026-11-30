@@ -410,12 +410,12 @@ const InnerTerritoryMap: React.FC<InnerTerritoryMapProps> = ({
 
   if (apiStatus === APILoadingStatus.FAILED || apiStatus === APILoadingStatus.AUTH_FAILURE) {
     return (
-      <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-slate-950">
-        <MapPin className="w-7 h-7 text-slate-400 mb-2" />
-        <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+      <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center bg-slate-50 dark:bg-[#070707]">
+        <MapPin className="w-7 h-7 text-slate-400 dark:text-zinc-500 mb-2" />
+        <p className="text-sm font-semibold text-slate-800 dark:text-white">
           Unable to load Google Maps right now
         </p>
-        <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md">
+        <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 max-w-md">
           Check your network connection or Google Maps Platform API key configuration. You can still
           manage all 7 counties and 42 territory slots below.
         </p>
@@ -462,25 +462,27 @@ const InnerTerritoryMap: React.FC<InnerTerritoryMapProps> = ({
 
           const fillColor = isSelected
             ? darkMode
-              ? '#EF4444'
+              ? '#FFFFFF'
               : '#B91C1C'
             : isHovered
             ? darkMode
-              ? '#F87171'
+              ? '#D4D4D8'
               : '#DC2626'
             : darkMode
-            ? '#451A1A'
+            ? '#27272A'
             : '#991B1B';
 
           const fillOpacity = isSelected ? 0.16 : isHovered ? 0.2 : isDimmed ? 0.03 : 0.07;
           const strokeColor = isSelected
             ? darkMode
-              ? '#F87171'
+              ? '#FFFFFF'
               : '#B91C1C'
             : isHovered
-            ? '#DC2626'
+            ? darkMode
+              ? '#E4E4E7'
+              : '#DC2626'
             : darkMode
-            ? '#94A3B8'
+            ? '#71717A'
             : '#64748B';
           const strokeWeight = isSelected ? 3 : isHovered ? 2.5 : 1.5;
 
@@ -515,10 +517,10 @@ const InnerTerritoryMap: React.FC<InnerTerritoryMapProps> = ({
                 zIndex={2}
                 onClick={() => handleCountyClick(county.name)}
               >
-                <div className="px-2 py-0.5 rounded bg-white/92 dark:bg-slate-900/92 border border-slate-300/90 dark:border-slate-700 shadow-xs text-[11px] font-semibold text-slate-900 dark:text-slate-100 whitespace-nowrap select-none cursor-pointer hover:border-[#B91C1C] dark:hover:border-red-400 transition-colors">
+                <div className="px-2 py-0.5 rounded dark:rounded-xs bg-white/92 dark:bg-[#0E0E0E]/95 border border-slate-300/90 dark:border-zinc-700 shadow-xs text-[11px] font-semibold text-slate-900 dark:text-white whitespace-nowrap select-none cursor-pointer hover:border-[#B91C1C] dark:hover:border-white transition-colors">
                   <span>{county.name}</span>
-                  <span className="text-slate-400 dark:text-slate-500 mx-1">·</span>
-                  <span className="font-mono-tabular text-slate-600 dark:text-slate-300">
+                  <span className="text-slate-400 dark:text-zinc-600 mx-1">·</span>
+                  <span className="font-mono-tabular text-slate-600 dark:text-zinc-300">
                     {layerMode === 'businesses' ? st?.businesses ?? 0 : `${st?.open ?? 0}/6`}
                   </span>
                 </div>
@@ -726,41 +728,41 @@ const InnerTerritoryMap: React.FC<InnerTerritoryMapProps> = ({
       {/* Top-Left Contextual County Overlay Card */}
       <div className="pointer-events-none absolute top-3 left-3 z-10 max-w-[300px]">
         {activeCountyGeo && activeCountyStats ? (
-          <div className="pointer-events-auto rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-700 shadow-sm px-3.5 py-2.5 space-y-2">
+          <div className="pointer-events-auto rounded-lg dark:rounded-xs bg-white/95 dark:bg-[#0E0E0E]/95 backdrop-blur border border-slate-200 dark:border-zinc-700 shadow-sm px-3.5 py-2.5 space-y-2">
             <div className="flex items-start justify-between gap-3">
               <div>
-                <div className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                <div className="text-sm font-bold text-slate-900 dark:text-white">
                   {activeCountyGeo.name} County
                 </div>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                <div className="text-[11px] text-slate-500 dark:text-zinc-400">
                   {activeCountyGeo.keyCities}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => onSelectCounty('All')}
-                className="text-[11px] font-semibold text-[#B91C1C] dark:text-red-400 hover:underline whitespace-nowrap cursor-pointer"
+                className="text-[11px] font-semibold text-[#B91C1C] dark:text-white hover:underline whitespace-nowrap cursor-pointer"
               >
                 All 7
               </button>
             </div>
-            <div className="flex items-center gap-3 text-xs tabular-nums text-slate-600 dark:text-slate-300">
+            <div className="flex items-center gap-3 text-xs tabular-nums dark:font-mono-tabular text-slate-600 dark:text-zinc-300">
               <span>
-                <strong className="text-slate-900 dark:text-slate-100">
+                <strong className="text-slate-900 dark:text-white">
                   {activeCountyStats.businesses}
                 </strong>{' '}
                 businesses
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                <strong className="text-emerald-700 dark:text-emerald-400">
+                <strong className="text-emerald-700 dark:text-white">
                   {activeCountyStats.open}
                 </strong>{' '}
                 open
               </span>
               <span aria-hidden="true">·</span>
               <span>
-                <strong className="text-amber-700 dark:text-amber-400">
+                <strong className="text-amber-700 dark:text-zinc-300">
                   {activeCountyStats.pending}
                 </strong>{' '}
                 pending
@@ -769,23 +771,23 @@ const InnerTerritoryMap: React.FC<InnerTerritoryMapProps> = ({
             <button
               type="button"
               onClick={() => onJumpToCountyCalls(activeCountyGeo.name)}
-              className="w-full px-3 py-1.5 rounded-md bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-red-600 dark:hover:bg-red-500 text-white text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+              className="w-full px-3 py-1.5 rounded-md dark:rounded-xs bg-[#B91C1C] hover:bg-[#991B1B] dark:bg-white dark:hover:bg-zinc-200 text-white dark:text-black text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
             >
               <PhoneCall className="w-3.5 h-3.5" />
               Dial {activeCountyGeo.name} County
             </button>
           </div>
         ) : hoveredCounty && hoveredCountyStats ? (
-          <div className="rounded-lg bg-white/95 dark:bg-slate-900/95 backdrop-blur border border-slate-200 dark:border-slate-700 shadow-sm px-3 py-2">
-            <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+          <div className="rounded-lg dark:rounded-xs bg-white/95 dark:bg-[#0E0E0E]/95 backdrop-blur border border-slate-200 dark:border-zinc-700 shadow-sm px-3 py-2">
+            <div className="text-xs font-bold text-slate-900 dark:text-white">
               {hoveredCounty} County
             </div>
-            <div className="text-[11px] text-slate-600 dark:text-slate-400 tabular-nums mt-0.5">
+            <div className="text-[11px] text-slate-600 dark:text-zinc-400 tabular-nums dark:font-mono-tabular mt-0.5">
               {hoveredCountyStats.businesses} businesses · {hoveredCountyStats.open} open slots · Click to zoom
             </div>
           </div>
         ) : (
-          <div className="rounded-lg bg-white/92 dark:bg-slate-900/92 backdrop-blur border border-slate-200 dark:border-slate-700 shadow-xs px-3 py-2 text-xs text-slate-700 dark:text-slate-300">
+          <div className="rounded-lg dark:rounded-xs bg-white/92 dark:bg-[#0E0E0E]/95 backdrop-blur border border-slate-200 dark:border-zinc-700 shadow-xs px-3 py-2 text-xs text-slate-700 dark:text-zinc-300">
             Click any county to focus or click a colored pin for details
           </div>
         )}
@@ -865,22 +867,22 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
   return (
     <section
       aria-label="Central Indiana Territories Map"
-      className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden"
+      className="bg-white dark:bg-[#0E0E0E] border border-slate-200 dark:border-zinc-800 rounded-xl dark:rounded-xs overflow-hidden"
     >
       {/* Map Controls Toolbar */}
-      <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
+      <div className="px-4 py-3 border-b border-slate-200 dark:border-zinc-800 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-3">
-          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="inline-flex items-center p-1 bg-slate-100 dark:bg-[#070707] border border-slate-200 dark:border-zinc-800 rounded-lg dark:rounded-xs">
             <button
               type="button"
               onClick={() => {
                 setLayerMode('businesses');
                 setSelectedBusinessType('all');
               }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 rounded-md dark:rounded-xs text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                 layerMode === 'businesses'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'bg-white dark:bg-white text-slate-900 dark:text-black shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Building2 className="w-3.5 h-3.5" />
@@ -892,10 +894,10 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
                 setLayerMode('slots');
                 setSelectedBusinessType('all');
               }}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
+              className={`px-3 py-1.5 rounded-md dark:rounded-xs text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${
                 layerMode === 'slots'
-                  ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                  ? 'bg-white dark:bg-white text-slate-900 dark:text-black shadow-xs'
+                  : 'text-slate-600 dark:text-zinc-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
               <Layers className="w-3.5 h-3.5" />
@@ -903,8 +905,8 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
             </button>
           </div>
 
-          <div className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            Showing <strong className="text-slate-800 dark:text-slate-200">{activePinCount}</strong>{' '}
+          <div className="text-xs text-slate-500 dark:text-zinc-400 tabular-nums dark:font-mono-tabular">
+            Showing <strong className="text-slate-800 dark:text-white">{activePinCount}</strong>{' '}
             {layerMode === 'businesses' ? 'business pins' : 'slot pins'}
             {props.countyFilter !== 'All' ? ` in ${props.countyFilter} County` : ' across 7 counties'}
           </div>
@@ -913,7 +915,7 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
         <button
           type="button"
           onClick={handleResetView}
-          className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
+          className="px-3 py-1.5 rounded-lg dark:rounded-xs border border-slate-200 dark:border-zinc-700 hover:bg-slate-50 dark:hover:bg-zinc-900 text-xs font-semibold text-slate-700 dark:text-zinc-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors"
         >
           <RotateCcw className="w-3.5 h-3.5" />
           <span>Reset Map</span>
@@ -921,7 +923,7 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
       </div>
 
       {/* Interactive Google Map Canvas (Explicit CSS Height per CF2) */}
-      <div className="h-[460px] sm:h-[520px] lg:h-[560px] w-full bg-slate-100 dark:bg-slate-950">
+      <div className="h-[460px] sm:h-[520px] lg:h-[560px] w-full bg-slate-100 dark:bg-[#070707]">
         {GOOGLE_MAPS_API_KEY ? (
           <APIProvider
             apiKey={GOOGLE_MAPS_API_KEY}
@@ -942,11 +944,11 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
           </APIProvider>
         ) : (
           <div className="h-full w-full flex flex-col items-center justify-center p-6 text-center">
-            <MapPin className="w-7 h-7 text-slate-400 mb-2" />
-            <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
+            <MapPin className="w-7 h-7 text-slate-400 dark:text-zinc-500 mb-2" />
+            <p className="text-sm font-semibold text-slate-800 dark:text-white">
               Google Maps API key not detected
             </p>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 max-w-md">
+            <p className="text-xs text-slate-500 dark:text-zinc-400 mt-1 max-w-md">
               Configure VITE_GOOGLE_MAPS_API_KEY in your environment to render the interactive
               Central Indiana county map.
             </p>
@@ -955,16 +957,16 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
       </div>
 
       {/* Color-Coded Business Type Pin Legend & Filter Bar */}
-      <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 space-y-2">
+      <div className="px-4 py-3 border-t border-slate-200 dark:border-zinc-800 bg-slate-50/70 dark:bg-[#090909] space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+          <span className="text-xs font-semibold text-slate-700 dark:text-zinc-300 dark:font-mono-tabular dark:uppercase dark:tracking-wider">
             Business Type Color Pins
           </span>
           {selectedBusinessType !== 'all' && (
             <button
               type="button"
               onClick={() => setSelectedBusinessType('all')}
-              className="text-xs font-semibold text-[#B91C1C] dark:text-red-400 hover:underline cursor-pointer"
+              className="text-xs font-semibold text-[#B91C1C] dark:text-white hover:underline cursor-pointer"
             >
               Show all types
             </button>
@@ -975,10 +977,10 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
           <button
             type="button"
             onClick={() => setSelectedBusinessType('all')}
-            className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
+            className={`px-2.5 py-1.5 rounded-md dark:rounded-xs border text-xs font-semibold whitespace-nowrap cursor-pointer transition-colors ${
               selectedBusinessType === 'all'
-                ? 'bg-[#B91C1C] text-white border-[#B91C1C] dark:bg-red-600 dark:border-red-600'
-                : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-300 dark:hover:border-slate-600'
+                ? 'bg-[#B91C1C] text-white border-[#B91C1C] dark:bg-white dark:text-black dark:border-white'
+                : 'bg-white dark:bg-[#141414] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-slate-300 dark:hover:border-zinc-500'
             }`}
           >
             All Types
@@ -994,10 +996,10 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
                 onClick={() =>
                   setSelectedBusinessType((prev) => (prev === type.key ? 'all' : type.key))
                 }
-                className={`px-2.5 py-1.5 rounded-md border text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
+                className={`px-2.5 py-1.5 rounded-md dark:rounded-xs border text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors ${
                   active
-                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100'
-                    : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:border-slate-400 dark:hover:border-slate-500'
+                    ? 'bg-slate-900 text-white border-slate-900 dark:bg-white dark:text-black dark:border-white'
+                    : 'bg-white dark:bg-[#141414] text-slate-700 dark:text-zinc-300 border-slate-200 dark:border-zinc-700 hover:border-slate-400 dark:hover:border-zinc-500'
                 }`}
               >
                 <span
@@ -1010,7 +1012,7 @@ export const CentralIndianaTerritoryMap: React.FC<CentralIndianaTerritoryMapProp
                 <span>{type.shortLabel}</span>
                 <span
                   className={`font-mono-tabular text-[11px] ${
-                    active ? 'opacity-80' : 'text-slate-400 dark:text-slate-500'
+                    active ? 'opacity-80' : 'text-slate-400 dark:text-zinc-500'
                   }`}
                 >
                   {count}

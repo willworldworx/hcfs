@@ -4,7 +4,7 @@ import {
   Clock,
   GraduationCap,
   Layers,
-  LineChart,
+  LogIn,
   LogOut,
   Mail,
   Map,
@@ -51,14 +51,15 @@ import {
   createInitialCallSprints,
   createInitialTerritorySlots,
 } from './data/scriptsAndSeeds';
+import { HERITAGE_TRAINING_MODULES } from './data/trainingCurriculum';
 import { CallsWorkspace, type ApprovedIntakeApplication } from './components/CallsWorkspace';
 import { TerritoriesWorkspace } from './components/TerritoriesWorkspace';
 import { CaptureWorkspace } from './components/CaptureWorkspace';
-import { RoiIntakeWorkspace } from './components/RoiIntakeWorkspace';
-import { PortfolioWorkspace } from './components/PortfolioWorkspace';
+import { PortfolioWorkspace, type PortfolioSection } from './components/PortfolioWorkspace';
 import { TrainingWorkspace } from './components/TrainingWorkspace';
 import { TeamManagementWorkspace } from './components/TeamManagementWorkspace';
-import { AuthGate } from './components/AuthGate';
+import { CrmExportModal } from './components/CrmExportModal';
+import { buildCrmExport, triggerCsvDownload } from './lib/crmExportService';
 import {
   ADMIN_EMAIL,
   connectGmailWorkspace,
@@ -72,7 +73,7 @@ import {
   subscribeAuth,
 } from './lib/firebase';
 
-const STORAGE_KEY = 'hcp_field_companion_state_v3';
+const STORAGE_KEY = 'hcp_field_companion_state_v4';
 
 interface LocalPrefsState {
   sprints: CallSprintBlock[];
@@ -99,7 +100,7 @@ function createDefaultPrefs(): LocalPrefsState {
       closeRatePercent: 25,
       countyCount: 2,
     },
-    darkMode: true, // Starts in Dark Mode by default
+    darkMode: false, // Starts in White & Red Light Mode by default
   };
 }
 
@@ -120,7 +121,7 @@ function loadPrefs(): LocalPrefsState {
       sprints,
       sprintDate: today,
       roi: parsed.roi ?? defaults.roi,
-      darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : true,
+      darkMode: typeof parsed.darkMode === 'boolean' ? parsed.darkMode : false,
     };
   } catch {
     return createDefaultPrefs();
@@ -172,16 +173,15 @@ const NAV_ITEMS: {
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }[] = [
-  { id: 'calls', label: 'Calls & Sprints', shortLabel: 'Calls', icon: Phone },
-  { id: 'territories', label: 'Territories', shortLabel: 'Map', icon: Map },
-  { id: 'capture', label: 'Field Capture', shortLabel: 'Capture', icon: Video },
-  { id: 'roi', label: 'ROI & Intake', shortLabel: 'ROI', icon: LineChart },
   { id: 'training', label: 'Training Academy', shortLabel: 'Training', icon: GraduationCap },
-  { id: 'portfolio', label: 'Portfolio', shortLabel: 'Portfolio', icon: Layers },
+  { id: 'territories', label: 'Territories', shortLabel: 'Map', icon: Map },
+  { id: 'calls', label: 'Calls & Sprints', shortLabel: 'Calls', icon: Phone },
+  { id: 'capture', label: 'Field Capture', shortLabel: 'Capture', icon: Video },
+  { id: 'portfolio', label: 'Portfolio & ROI', shortLabel: 'Portfolio', icon: Layers },
   { id: 'team', label: 'Team & Access', shortLabel: 'Team', icon: Users },
 ];
 
-const MOBILE_PRIMARY_TABS: NavTab[] = ['calls', 'territories', 'capture', 'training'];
+const MOBILE_PRIMARY_TABS: NavTab[] = ['training', 'territories', 'calls', 'portfolio'];
 
 function fmtMMSS(sec: number): string {
   const safe = Math.max(0, Math.floor(sec));
@@ -191,12 +191,11 @@ function fmtMMSS(sec: number): string {
 }
 
 export default function App() {
-  // Authentication & Seat State
+  // Optional Authentication & Seat State (workspace is open immediately without login)
   const [authUser, setAuthUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [isSigningIn, setIsSigningIn] = useState(false);
-  const [authError, setAuthError] = useState<string | null>(null);
-  const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
+  const [teamMembers, setTeamMembers] = useState<TeamMember[]>(() => createInitialTeamSeats());
   const [teamLoaded, setTeamLoaded] = useState(false);
 
   // Gmail in-memory session state
@@ -228,19 +227,21 @@ export default function App() {
   const syncedProgressIdsRef = useRef<Set<string>>(new Set());
   const bootstrappedSeatsRef = useRef(false);
 
-  // UI Navigation State
-  const [activeTab, setActiveTab] = useState<NavTab>('calls');
+  // UI Navigation State (Training Academy opens first)
+  const [activeTab, setActiveTab] = useState<NavTab>('training');
+  const [portfolioSection, setPortfolioSection] = useState<PortfolioSection>('showcase');
   const [activeSprintId, setActiveSprintId] = useState<'morning' | 'afternoon'>('morning');
   const [callsSearchJump, setCallsSearchJump] = useState<string>('');
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const [gmpQuotaExceeded, setGmpQuotaExceeded] = useState<boolean>(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [roiCrmExportOpen, setRoiCrmExportOpen] = useState(false);
 
   const notify = useCallback((msg: string) => {
     setToastMessage(msg);
   }, []);
 
-  // Keep Tailwind v4 .dark class synced on <html> (always starts true)
+  // Keep Tailwind v4 .dark class synced on <html> (defaults to Light Mode)
   useEffect(() => {
     document.documentElement.classList.toggle('dark', prefs.darkMode);
   }, [prefs.darkMode]);
@@ -271,7 +272,7 @@ export default function App() {
       setAuthUser(user);
       setAuthReady(true);
       if (!user) {
-        setTeamMembers([]);
+        setTeamMembers(createInitialTeamSeats());
         setTeamLoaded(false);
         setConnectedGmailEmail(null);
         bootstrappedSeatsRef.current = false;
@@ -362,7 +363,11 @@ export default function App() {
   );
 
   const isAuthorized = Boolean(authUser && (isBootstrappedAdmin || currentTeamSeat));
-  const isAdmin = Boolean(isBootstrappedAdmin || currentTeamSeat?.role === 'admin');
+  const isCloudSynced = Boolean(authUser && teamLoaded && isAuthorized);
+  const isAdmin = authUser
+    ? Boolean(isBootstrappedAdmin || currentTeamSeat?.role === 'admin')
+    : true;
+  const effectiveUid = authUser?.uid ?? 'local-preview';
 
   // Subscribe to all operational Firestore collections ONLY after user is authorized
   useEffect(() => {
@@ -420,6 +425,8 @@ export default function App() {
               lastEmailSentAt:
                 typeof data.lastEmailSentAt === 'string' ? data.lastEmailSentAt : undefined,
               emailCount: typeof data.emailCount === 'number' ? data.emailCount : undefined,
+              notes: typeof data.notes === 'string' ? data.notes : undefined,
+              notesSyncedAt: typeof data.notesSyncedAt === 'string' ? data.notesSyncedAt : undefined,
               exportedToCRM:
                 typeof data.exportedToCRM === 'boolean' ? data.exportedToCRM : undefined,
               progress,
@@ -456,6 +463,8 @@ export default function App() {
                 threadStartedAt: patch.threadStartedAt,
                 lastEmailSentAt: patch.lastEmailSentAt,
                 emailCount: patch.emailCount,
+                notes: patch.notes,
+                notesSyncedAt: patch.notesSyncedAt,
               });
             }
             nextOverrides[crmId] = patch;
@@ -548,27 +557,33 @@ export default function App() {
       )
     );
 
-    // 4. Shared Training Module Videos (all verified users can read)
-    unsubs.push(
-      onSnapshot(
-        collection(db, 'trainingModules'),
-        (snap) => {
-          const vids: Record<string, TrainingModuleVideoConfig> = {};
-          snap.docs.forEach((d) => {
-            const data = d.data();
-            const moduleId = String(data.moduleId || d.id);
-            vids[moduleId] = {
-              moduleId,
-              videoUrl: String(data.videoUrl || ''),
-              videoTitle: String(data.videoTitle || ''),
-              updatedAt: toIsoString(data.updatedAt),
-            };
-          });
-          setPublishedVideos(vids);
-        },
-        (err) => handleFirestoreError(err, OperationType.LIST, 'trainingModules')
-      )
-    );
+    // 4. Shared Training Module Videos (subscribe by allowlisted module ID so all verified team seats sync cleanly)
+    HERITAGE_TRAINING_MODULES.forEach((mod) => {
+      unsubs.push(
+        onSnapshot(
+          doc(db, 'trainingModules', mod.id),
+          (snap) => {
+            setPublishedVideos((prev) => {
+              const next = { ...prev };
+              if (!snap.exists()) {
+                delete next[mod.id];
+                return next;
+              }
+              const data = snap.data();
+              const moduleId = String(data.moduleId || snap.id);
+              next[moduleId] = {
+                moduleId,
+                videoUrl: String(data.videoUrl || ''),
+                videoTitle: String(data.videoTitle || ''),
+                updatedAt: toIsoString(data.updatedAt),
+              };
+              return next;
+            });
+          },
+          (err) => handleFirestoreError(err, OperationType.GET, `trainingModules/${mod.id}`)
+        )
+      );
+    });
 
     // 5. Training Progress
     const progressQuery = isBootstrappedAdmin
@@ -688,6 +703,8 @@ export default function App() {
         threadStartedAt: ov.threadStartedAt,
         lastEmailSentAt: ov.lastEmailSentAt,
         emailCount: ov.emailCount,
+        notes: ov.notes,
+        notesSyncedAt: ov.notesSyncedAt,
         exportedToCRM: ov.exportedToCRM,
       });
       return { ...base, ...cleanOv };
@@ -710,14 +727,13 @@ export default function App() {
 
   const userProgressByModule = useMemo<Record<string, TrainingProgressRecord>>(() => {
     const map: Record<string, TrainingProgressRecord> = {};
-    if (!authUser) return map;
     allTrainingProgress.forEach((rec) => {
-      if (rec.userId === authUser.uid) {
+      if (rec.userId === effectiveUid) {
         map[rec.moduleId] = rec;
       }
     });
     return map;
-  }, [allTrainingProgress, authUser]);
+  }, [allTrainingProgress, effectiveUid]);
 
   // Live 1-second ticker for any active 30-minute call sprint block
   const hasRunningSprint = prefs.sprints.some((s) => s.status === 'running');
@@ -756,16 +772,14 @@ export default function App() {
 
   const latestCaptureMinutes = walkthroughs[0]?.estimatedCaptureMinutes ?? 60;
 
-  // --- Auth & Gmail Handlers ---
+  // --- Optional Auth & Gmail Handlers ---
   const handleSignIn = async () => {
     setIsSigningIn(true);
-    setAuthError(null);
     try {
       await signInTeamMember();
+      notify('Signed in. Cloud sync active.');
     } catch (err) {
-      setAuthError(
-        err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.'
-      );
+      notify(err instanceof Error ? err.message : 'Google Sign-In was cancelled or failed.');
     } finally {
       setIsSigningIn(false);
     }
@@ -775,6 +789,7 @@ export default function App() {
     await signOutTeamMember();
     setConnectedGmailEmail(null);
     setMobileMenuOpen(false);
+    notify('Signed out. Workspace remains open in local preview mode.');
   };
 
   const handleConnectGmail = useCallback(async (): Promise<string | null> => {
@@ -792,18 +807,50 @@ export default function App() {
     }
   }, [authUser?.email, notify]);
 
-  // --- Helper to upsert an Account document cleanly under Firestore rules ---
+  // --- Helper to upsert an Account locally and (when signed in) to Firestore ---
   const persistAccountChanges = useCallback(
     async (
       crmId: string,
       mutableFields: Record<string, unknown>,
       baseAccountOverride?: AuditedAccount
     ) => {
-      if (!authUser) return;
       const base = baseAccountOverride ?? accounts.find((a) => a.crmId === crmId);
       if (!base) return;
-      const ref = doc(db, 'accounts', crmId);
       const cleanMutable = stripUndefined(mutableFields);
+
+      // Always reflect edits immediately in local state so open preview mode works smoothly
+      const localProgress: AccountProgress | undefined = Array.isArray(cleanMutable.completedStages)
+        ? {
+            completedStages: (cleanMutable.completedStages as number[]).filter(
+              (n): n is number => typeof n === 'number'
+            ),
+            notes: cleanMutable.stageNotes
+              ? stringMapToNumericMap(cleanMutable.stageNotes)
+              : progressByCrmId[crmId]?.notes ?? {},
+            timestamps: cleanMutable.stageTimestamps
+              ? stringMapToNumericMap(cleanMutable.stageTimestamps)
+              : progressByCrmId[crmId]?.timestamps ?? {},
+          }
+        : undefined;
+
+      setAccountOverrides((prev) => ({
+        ...prev,
+        [crmId]: {
+          ...(prev[crmId] ?? {}),
+          ...(cleanMutable as Partial<AuditedAccount>),
+          ...(localProgress ? { progress: localProgress } : {}),
+        },
+      }));
+
+      if (baseAccountOverride?.isCustomLead) {
+        setCustomLeadsFromDb((prev) =>
+          prev.some((l) => l.crmId === crmId) ? prev : [baseAccountOverride, ...prev]
+        );
+      }
+
+      if (!authUser || !isCloudSynced) return;
+
+      const ref = doc(db, 'accounts', crmId);
 
       try {
         if (syncedAccountIdsRef.current.has(crmId)) {
@@ -840,6 +887,8 @@ export default function App() {
               threadStartedAt: base.threadStartedAt,
               lastEmailSentAt: base.lastEmailSentAt,
               emailCount: base.emailCount,
+              notes: base.notes,
+              notesSyncedAt: base.notesSyncedAt,
               isCustomLead: Boolean(base.isCustomLead),
               exportedToCRM: Boolean(base.exportedToCRM),
               ...cleanMutable,
@@ -853,7 +902,7 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `accounts/${crmId}`);
       }
     },
-    [accounts, authUser]
+    [accounts, authUser, isCloudSynced, progressByCrmId]
   );
 
   // --- Sprint Controls ---
@@ -1048,17 +1097,68 @@ export default function App() {
     [persistAccountChanges]
   );
 
+  const handleSyncAccountNotes = useCallback(
+    async (crmId: string, rawNotes: string) => {
+      const cleanNotes = rawNotes
+        .replaceAll('—', ', ')
+        .replaceAll('–', '-')
+        .trim()
+        .slice(0, 6000);
+      const syncedAtIso = new Date().toISOString();
+
+      // Immediate optimistic local update so Calls and Portfolio reflect notes in real time
+      setAccountOverrides((prev) => ({
+        ...prev,
+        [crmId]: {
+          ...(prev[crmId] ?? {}),
+          notes: cleanNotes,
+          notesSyncedAt: syncedAtIso,
+        },
+      }));
+      setCustomLeadsFromDb((prev) =>
+        prev.map((lead) =>
+          lead.crmId === crmId
+            ? { ...lead, notes: cleanNotes, notesSyncedAt: syncedAtIso }
+            : lead
+        )
+      );
+
+      // Push to connected Firestore account record in the background
+      await persistAccountChanges(crmId, {
+        notes: cleanNotes,
+        notesSyncedAt: syncedAtIso,
+      });
+    },
+    [persistAccountChanges]
+  );
+
   // --- Territory Slot Handler ---
   const handleUpdateTerritorySlot = useCallback(
     (id: string, status: TerritoryStatus, partnerNotes: string) => {
-      if (!authUser) return;
       const slot = territorySlots.find((s) => s.id === id);
       if (!slot) return;
+      const cleanNotes = partnerNotes.slice(0, 1000);
+
+      setTerritoryOverrides((prev) => ({
+        ...prev,
+        [id]: {
+          ...slot,
+          status,
+          partnerNotes: cleanNotes,
+          updatedAt: new Date().toISOString(),
+        },
+      }));
+
+      if (!authUser || !isCloudSynced) {
+        notify(`Territory slot updated to ${status}.`);
+        return;
+      }
+
       const ref = doc(db, 'territorySlots', id);
       const op = syncedTerritoryIdsRef.current.has(id)
         ? updateDoc(ref, {
             status,
-            partnerNotes: partnerNotes.slice(0, 1000),
+            partnerNotes: cleanNotes,
             updatedByUid: authUser.uid,
             updatedAt: serverTimestamp(),
           })
@@ -1067,7 +1167,7 @@ export default function App() {
             county: slot.county,
             trade: slot.trade,
             status,
-            partnerNotes: partnerNotes.slice(0, 1000),
+            partnerNotes: cleanNotes,
             updatedByUid: authUser.uid,
             updatedAt: serverTimestamp(),
           }).then(() => {
@@ -1078,7 +1178,7 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `territorySlots/${id}`)
       );
     },
-    [authUser, territorySlots, notify]
+    [authUser, isCloudSynced, territorySlots, notify]
   );
 
   const handleQuickReserveCountySlot = useCallback(
@@ -1095,23 +1195,37 @@ export default function App() {
   // --- Field Capture Handlers ---
   const handleAddIssue = useCallback(
     (issue: Omit<ClientIssue, 'id' | 'createdAt'>) => {
-      if (!authUser) return;
       const id = `issue-${Date.now()}`;
+      const newIssue: ClientIssue = {
+        id,
+        category: issue.category,
+        headline: issue.headline.slice(0, 240),
+        transcript: issue.transcript.slice(0, 4000),
+        answers: issue.answers || {},
+        customNotes: issue.customNotes ? issue.customNotes.slice(0, 1000) : undefined,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (!authUser || !isCloudSynced) {
+        setIssues((prev) => [newIssue, ...prev]);
+        return;
+      }
+
       setDoc(
         doc(db, 'clientIssues', id),
         stripUndefined({
           id,
-          category: issue.category,
-          headline: issue.headline.slice(0, 240),
-          transcript: issue.transcript.slice(0, 4000),
-          answers: numericMapToStringMap(issue.answers || {}),
-          customNotes: issue.customNotes ? issue.customNotes.slice(0, 1000) : undefined,
+          category: newIssue.category,
+          headline: newIssue.headline,
+          transcript: newIssue.transcript,
+          answers: numericMapToStringMap(newIssue.answers),
+          customNotes: newIssue.customNotes,
           createdByUid: authUser.uid,
           createdAt: serverTimestamp(),
         })
       ).catch((err) => handleFirestoreError(err, OperationType.CREATE, `clientIssues/${id}`));
     },
-    [authUser]
+    [authUser, isCloudSynced]
   );
 
   const handleAnswerIssueQuestion = useCallback(
@@ -1119,18 +1233,24 @@ export default function App() {
       const existing = issues.find((i) => i.id === issueId);
       if (!existing) return;
       const nextAnswers = { ...existing.answers, [qIdx]: value };
+
+      setIssues((prev) =>
+        prev.map((item) => (item.id === issueId ? { ...item, answers: nextAnswers } : item))
+      );
+
+      if (!authUser || !isCloudSynced) return;
+
       updateDoc(doc(db, 'clientIssues', issueId), {
         answers: numericMapToStringMap(nextAnswers),
       }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, `clientIssues/${issueId}`));
     },
-    [issues]
+    [authUser, isCloudSynced, issues]
   );
 
   const handleAddWalkthrough = useCallback(
     (wt: Omit<SiteWalkthrough, 'id' | 'createdAt'>) => {
-      if (!authUser) return;
       const id = `wt-${Date.now()}`;
-      setDoc(doc(db, 'siteWalkthroughs', id), {
+      const newWt: SiteWalkthrough = {
         id,
         location: wt.location.slice(0, 200),
         durationSeconds: Math.max(0, Math.round(wt.durationSeconds)),
@@ -1138,11 +1258,27 @@ export default function App() {
         complexity: wt.complexity,
         estimatedCaptureMinutes: wt.estimatedCaptureMinutes,
         fastPanWarnings: wt.fastPanWarnings,
+        createdAt: new Date().toISOString(),
+      };
+
+      if (!authUser || !isCloudSynced) {
+        setWalkthroughs((prev) => [newWt, ...prev]);
+        return;
+      }
+
+      setDoc(doc(db, 'siteWalkthroughs', id), {
+        id,
+        location: newWt.location,
+        durationSeconds: newWt.durationSeconds,
+        zones: newWt.zones,
+        complexity: newWt.complexity,
+        estimatedCaptureMinutes: newWt.estimatedCaptureMinutes,
+        fastPanWarnings: newWt.fastPanWarnings,
         createdByUid: authUser.uid,
         createdAt: serverTimestamp(),
       }).catch((err) => handleFirestoreError(err, OperationType.CREATE, `siteWalkthroughs/${id}`));
     },
-    [authUser]
+    [authUser, isCloudSynced]
   );
 
   const handleApplyDealValueToRoi = useCallback(
@@ -1151,8 +1287,9 @@ export default function App() {
         ...prev,
         roi: { ...prev.roi, avgDealValue: dealValue },
       }));
-      setActiveTab('roi');
-      notify(`Applied $${dealValue.toLocaleString()} average job value to ROI Calculator.`);
+      setPortfolioSection('roi');
+      setActiveTab('portfolio');
+      notify(`Applied $${dealValue.toLocaleString()} average job value to ROI & Intake in Portfolio.`);
     },
     [notify]
   );
@@ -1193,8 +1330,10 @@ export default function App() {
   const handleLogCall = useCallback(
     (log: Omit<CallLog, 'id'>, alsoMarkCountyPending?: boolean): string => {
       const id = `call-${Date.now()}`;
-      if (authUser) {
-        const callerName = currentTeamSeat?.name || authUser.displayName || authUser.email || 'Caller';
+      const callerName =
+        currentTeamSeat?.name || authUser?.displayName || authUser?.email || 'Open Workspace';
+
+      if (authUser && isCloudSynced) {
         const payload = stripUndefined({
           id,
           accountCrmId: log.accountCrmId,
@@ -1229,6 +1368,16 @@ export default function App() {
         setDoc(doc(db, 'callLogs', id), payload).catch((err) =>
           handleFirestoreError(err, OperationType.CREATE, `callLogs/${id}`)
         );
+      } else {
+        setCallLogs((prev) => [
+          {
+            ...log,
+            id,
+            callerUid: effectiveUid,
+            callerName,
+          },
+          ...prev,
+        ]);
       }
 
       setPrefs((prev) => ({
@@ -1253,7 +1402,7 @@ export default function App() {
       notify('Approved call intake routed and 15-minute live follow-up timer started.');
       return id;
     },
-    [authUser, currentTeamSeat, activeSprintId, handleQuickReserveCountySlot, notify]
+    [authUser, isCloudSynced, effectiveUid, currentTeamSeat, activeSprintId, handleQuickReserveCountySlot, notify]
   );
 
   const handleSaveAccountThread = useCallback(
@@ -1294,9 +1443,30 @@ export default function App() {
         body?: string;
       }
     ) => {
+      const sentAt = new Date().toISOString();
+      setCallLogs((prev) =>
+        prev.map((item) =>
+          item.id === logId
+            ? {
+                ...item,
+                followUpShared: true,
+                followUpSentAt: sentAt,
+                mood,
+                proficiency,
+                gmailThreadId: sentMeta?.gmailThreadId ?? item.gmailThreadId,
+                gmailMessageId: sentMeta?.gmailMessageId ?? item.gmailMessageId,
+                followUpDraftSubject: sentMeta?.subject ?? item.followUpDraftSubject,
+                followUpDraftBody: sentMeta?.body ?? item.followUpDraftBody,
+              }
+            : item
+        )
+      );
+
+      if (!authUser || !isCloudSynced) return;
+
       const payload = stripUndefined({
         followUpShared: true,
-        followUpSentAt: new Date().toISOString(),
+        followUpSentAt: sentAt,
         mood,
         proficiency,
         gmailThreadId: sentMeta?.gmailThreadId,
@@ -1309,7 +1479,31 @@ export default function App() {
         handleFirestoreError(err, OperationType.UPDATE, `callLogs/${logId}`)
       );
     },
-    []
+    [authUser, isCloudSynced]
+  );
+
+  const handleUpdateCallLogSummary = useCallback(
+    async (logId: string, extractedSummary: string) => {
+      const cleanSummary = extractedSummary.trim().slice(0, 1500);
+      setCallLogs((prev) =>
+        prev.map((item) =>
+          item.id === logId ? { ...item, extractedSummary: cleanSummary } : item
+        )
+      );
+
+      if (!authUser || !isCloudSynced) return;
+
+      try {
+        await updateDoc(doc(db, 'callLogs', logId), {
+          extractedSummary: cleanSummary,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `callLogs/${logId}`);
+        throw err;
+      }
+    },
+    [authUser, isCloudSynced]
   );
 
   // --- ROI & Field Prospect Intake ---
@@ -1367,20 +1561,48 @@ export default function App() {
   // --- Training Academy Handlers ---
   const handlePublishModuleVideo = useCallback(
     async (moduleId: string, videoUrl: string, videoTitle: string) => {
-      if (!authUser || !isAdmin) {
+      if (authUser && !isAdmin) {
         notify('Only admins can publish shared team training videos.');
         return;
       }
+
+      const cleanUrl = videoUrl.trim().slice(0, 1000);
+      const cleanTitle = videoTitle.trim().slice(0, 200);
+
+      setPublishedVideos((prev) => {
+        const next = { ...prev };
+        if (!cleanUrl) {
+          delete next[moduleId];
+        } else {
+          next[moduleId] = {
+            moduleId,
+            videoUrl: cleanUrl,
+            videoTitle: cleanTitle,
+            updatedAt: new Date().toISOString(),
+          };
+        }
+        return next;
+      });
+
+      if (!authUser || !isCloudSynced) {
+        notify(
+          cleanUrl
+            ? 'Attached training video in this session.'
+            : 'Cleared training video URL.'
+        );
+        return;
+      }
+
       try {
         await setDoc(doc(db, 'trainingModules', moduleId), {
           moduleId,
-          videoUrl: videoUrl.trim().slice(0, 1000),
-          videoTitle: videoTitle.trim().slice(0, 200),
+          videoUrl: cleanUrl,
+          videoTitle: cleanTitle,
           updatedByUid: authUser.uid,
           updatedAt: serverTimestamp(),
         });
         notify(
-          videoUrl
+          cleanUrl
             ? 'Published shared training video for your team.'
             : 'Cleared shared training video URL.'
         );
@@ -1388,20 +1610,41 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `trainingModules/${moduleId}`);
       }
     },
-    [authUser, isAdmin, notify]
+    [authUser, isCloudSynced, isAdmin, notify]
   );
 
   const handleToggleTrainingStep = useCallback(
     async (moduleId: string, stepId: string) => {
-      if (!authUser) return;
-      const docId = `${authUser.uid}_${moduleId}`;
       const existing = userProgressByModule[moduleId];
       const prevSteps = existing?.completedStepIds ?? [];
       const nextSteps = prevSteps.includes(stepId)
         ? prevSteps.filter((id) => id !== stepId)
         : [...prevSteps, stepId];
-      const userName = currentTeamSeat?.name || authUser.displayName || authUser.email || 'Member';
+      const userName =
+        currentTeamSeat?.name || authUser?.displayName || authUser?.email || 'Open Workspace';
 
+      if (!authUser || !isCloudSynced) {
+        setAllTrainingProgress((prev) => {
+          const rest = prev.filter(
+            (r) => !(r.userId === effectiveUid && r.moduleId === moduleId)
+          );
+          return [
+            ...rest,
+            {
+              moduleId,
+              completedStepIds: nextSteps,
+              quizPassed: Boolean(existing?.quizPassed),
+              quizScore: existing?.quizScore ?? 0,
+              userId: effectiveUid,
+              userName,
+              updatedAt: new Date().toISOString(),
+            },
+          ];
+        });
+        return;
+      }
+
+      const docId = `${authUser.uid}_${moduleId}`;
       try {
         if (syncedProgressIdsRef.current.has(docId)) {
           await updateDoc(doc(db, 'trainingProgress', docId), {
@@ -1426,16 +1669,42 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `trainingProgress/${docId}`);
       }
     },
-    [authUser, currentTeamSeat, userProgressByModule]
+    [authUser, isCloudSynced, effectiveUid, currentTeamSeat, userProgressByModule]
   );
 
   const handleSubmitTrainingQuiz = useCallback(
     async (moduleId: string, score: number, passed: boolean) => {
-      if (!authUser) return;
-      const docId = `${authUser.uid}_${moduleId}`;
       const existing = userProgressByModule[moduleId];
-      const userName = currentTeamSeat?.name || authUser.displayName || authUser.email || 'Member';
+      const userName =
+        currentTeamSeat?.name || authUser?.displayName || authUser?.email || 'Open Workspace';
 
+      if (!authUser || !isCloudSynced) {
+        setAllTrainingProgress((prev) => {
+          const rest = prev.filter(
+            (r) => !(r.userId === effectiveUid && r.moduleId === moduleId)
+          );
+          return [
+            ...rest,
+            {
+              moduleId,
+              completedStepIds: existing?.completedStepIds ?? [],
+              quizPassed: passed || Boolean(existing?.quizPassed),
+              quizScore: score,
+              userId: effectiveUid,
+              userName,
+              updatedAt: new Date().toISOString(),
+            },
+          ];
+        });
+        notify(
+          passed
+            ? 'Module certified! Your progress has been recorded.'
+            : 'Quiz submitted. Review the explanations and try again to certify.'
+        );
+        return;
+      }
+
+      const docId = `${authUser.uid}_${moduleId}`;
       try {
         if (syncedProgressIdsRef.current.has(docId)) {
           await updateDoc(doc(db, 'trainingProgress', docId), {
@@ -1466,7 +1735,7 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `trainingProgress/${docId}`);
       }
     },
-    [authUser, currentTeamSeat, userProgressByModule, notify]
+    [authUser, isCloudSynced, effectiveUid, currentTeamSeat, userProgressByModule, notify]
   );
 
   // --- Team Management Handlers (4 Starter Seats + Easy Add Later) ---
@@ -1474,6 +1743,19 @@ export default function App() {
     async (member: TeamMember) => {
       if (!isAdmin) return;
       const existing = teamMembers.find((m) => m.seatId === member.seatId);
+
+      if (!authUser || !isCloudSynced) {
+        setTeamMembers((prev) => {
+          const nowIso = new Date().toISOString();
+          const nextMember: TeamMember = { ...member, updatedAt: nowIso };
+          return existing
+            ? prev.map((m) => (m.seatId === member.seatId ? nextMember : m))
+            : [...prev, { ...nextMember, createdAt: nowIso }];
+        });
+        notify(existing ? `Saved team seat for ${member.name}.` : `Added new team seat: ${member.name}.`);
+        return;
+      }
+
       const ref = doc(db, 'teamMembers', member.seatId);
       try {
         if (existing) {
@@ -1511,12 +1793,17 @@ export default function App() {
         handleFirestoreError(err, OperationType.WRITE, `teamMembers/${member.seatId}`);
       }
     },
-    [isAdmin, teamMembers, notify]
+    [authUser, isCloudSynced, isAdmin, teamMembers, notify]
   );
 
   const handleDeleteTeamMember = useCallback(
     async (seatId: string) => {
       if (!isAdmin) return;
+      if (!authUser || !isCloudSynced) {
+        setTeamMembers((prev) => prev.filter((m) => m.seatId !== seatId));
+        notify('Team seat removed.');
+        return;
+      }
       try {
         await deleteDoc(doc(db, 'teamMembers', seatId));
         notify('Team seat removed.');
@@ -1524,79 +1811,66 @@ export default function App() {
         handleFirestoreError(err, OperationType.DELETE, `teamMembers/${seatId}`);
       }
     },
-    [isAdmin, notify]
+    [authUser, isCloudSynced, isAdmin, notify]
   );
 
-  // --- CSV Exports ---
-  const downloadCsv = (filename: string, rows: string[][]) => {
-    const esc = (v: string) => `"${String(v ?? '').replaceAll('"', '""')}"`;
-    const csv = rows.map((r) => r.map(esc).join(',')).join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
+  // --- Standardized CRM CSV Exports ---
+  const handleMarkAccountsExported = useCallback(
+    (crmIds: string[]) => {
+      if (crmIds.length === 0) return;
+      const idSet = new Set(crmIds);
+      setAccountOverrides((prev) => {
+        const next = { ...prev };
+        for (const id of idSet) {
+          next[id] = { ...(next[id] ?? {}), exportedToCRM: true };
+        }
+        return next;
+      });
+      accounts.forEach((acc) => {
+        if (!idSet.has(acc.crmId) || acc.exportedToCRM) return;
+        if (acc.isCustomLead || syncedAccountIdsRef.current.has(acc.crmId)) {
+          void persistAccountChanges(acc.crmId, { exportedToCRM: true });
+        }
+      });
+    },
+    [accounts, persistAccountChanges]
+  );
 
   const handleExportProspectsCsv = useCallback(() => {
-    const custom = accounts.filter((a) => a.isCustomLead);
-    const rows = [
-      ['Company', 'Decision Maker', 'Phone', 'Email', 'County', 'Trade', 'Stage', 'Mood'],
-      ...custom.map((c) => [
-        c.company,
-        c.decisionMaker,
-        c.phone,
-        c.email,
-        c.county,
-        c.vertical,
-        c.stage,
-        c.mood,
-      ]),
-    ];
-    downloadCsv('heritagecp_field_prospects.csv', rows);
-    custom.forEach((c) => {
-      void persistAccountChanges(c.crmId, { exportedToCRM: true });
+    const result = buildCrmExport({
+      presetKey: 'universal',
+      scope: 'workedAndCustom',
+      accounts,
+      callLogs,
+      progressByCrmId,
+      includeOutOfTerritory: false,
     });
-    notify(`Exported ${custom.length} field leads to CSV.`);
-  }, [accounts, persistAccountChanges, notify]);
+    if (result.rowCount === 0) {
+      notify('No worked accounts or field leads available to export yet.');
+      return;
+    }
+    triggerCsvDownload(result.filename, result.csvContent);
+    handleMarkAccountsExported(result.exportedAccountCrmIds);
+    notify(
+      `Exported ${result.rowCount} worked & field leads with Estimated Deal Value and Last Contact Date.`
+    );
+  }, [accounts, callLogs, progressByCrmId, handleMarkAccountsExported, notify]);
 
   const handleExportFull88Csv = useCallback(() => {
-    const rows = [
-      [
-        'Priority',
-        'CRM ID',
-        'Company',
-        'County',
-        'Track',
-        'Stages Completed',
-        'Stage 1 Note',
-        'Stage 2 Note',
-        'Stage 3 Note',
-        'Stage 4 Note',
-        'Stage 5 Note',
-      ],
-      ...accounts.map((a) => {
-        const p = progressByCrmId[a.crmId];
-        return [
-          String(a.priority),
-          a.crmId,
-          a.company,
-          a.county,
-          a.track,
-          `${p?.completedStages.length ?? 0}/5`,
-          p?.notes[0] ?? '',
-          p?.notes[1] ?? '',
-          p?.notes[2] ?? '',
-          p?.notes[3] ?? '',
-          p?.notes[4] ?? '',
-        ];
-      }),
-    ];
-    downloadCsv('heritagecp_88_account_progress.csv', rows);
-    notify('Exported 88-account outreach progress CSV.');
-  }, [accounts, progressByCrmId, notify]);
+    const result = buildCrmExport({
+      presetKey: 'universal',
+      scope: 'accountsWithCalls',
+      accounts,
+      callLogs,
+      progressByCrmId,
+      includeOutOfTerritory: true,
+    });
+    triggerCsvDownload(result.filename, result.csvContent);
+    handleMarkAccountsExported(result.exportedAccountCrmIds);
+    notify(
+      `Exported ${result.rowCount}-account standardized CRM CSV with Estimated Deal Value and Last Contact Date.`
+    );
+  }, [accounts, callLogs, progressByCrmId, handleMarkAccountsExported, notify]);
 
   const customLeads = useMemo(() => accounts.filter((a) => a.isCustomLead), [accounts]);
   const pendingFollowUpCount = useMemo(
@@ -1604,66 +1878,21 @@ export default function App() {
     [callLogs]
   );
 
-  // --- Auth Gate Rendering ---
-  if (!authReady) {
-    return (
-      <AuthGate
-        mode="loading"
-        isSigningIn={false}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
-  if (!authUser) {
-    return (
-      <AuthGate
-        mode="signin"
-        errorMessage={authError}
-        isSigningIn={isSigningIn}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
-  if (!teamLoaded) {
-    return (
-      <AuthGate
-        mode="loading"
-        isSigningIn={false}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
-  if (!isAuthorized) {
-    return (
-      <AuthGate
-        mode="unauthorized"
-        userEmail={authUser.email}
-        isSigningIn={false}
-        onSignIn={handleSignIn}
-        onSignOut={handleSignOut}
-      />
-    );
-  }
-
-  const displayName = currentTeamSeat?.name || authUser.displayName || authUser.email || 'Team Member';
+  const displayName = authUser
+    ? currentTeamSeat?.name || authUser.displayName || authUser.email || 'Team Member'
+    : 'Open Workspace';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#FAF8F8] dark:bg-[#110D0D] text-[#171512] dark:text-neutral-100">
+    <div className="min-h-screen flex flex-col bg-[#FAF8F8] dark:bg-transparent text-[#171512] dark:text-zinc-100">
       {gmpQuotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
+        <div className="bg-amber-50 dark:bg-[#0E0E0E] border-b border-amber-200 dark:border-zinc-700 text-amber-900 dark:text-zinc-200 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
           <span>
             Google Maps Platform quota reached. If you are the app owner, visit{' '}
             <a
               href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
               target="_blank"
               rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
+              className="underline font-semibold text-amber-950 dark:text-white hover:text-amber-800 dark:hover:text-zinc-300"
             >
               maps developer site
             </a>{' '}
@@ -1674,14 +1903,14 @@ export default function App() {
 
       <div className="flex-1 flex">
         {/* Desktop Left Sidebar Navigation */}
-        <aside className="hidden md:flex md:w-64 shrink-0 flex-col justify-between border-r border-red-100 dark:border-neutral-800 bg-white dark:bg-[#140F0F] px-4 py-5 sticky top-0 h-screen overflow-y-auto">
+        <aside className="hidden md:flex md:w-64 shrink-0 flex-col justify-between border-r border-red-100 dark:border-zinc-800 bg-white dark:bg-[#0B0B0B] px-4 py-5 sticky top-0 h-screen overflow-y-auto">
           <div className="space-y-6">
             {/* Brand Wordmark */}
-            <div className="px-2 pb-3 border-b-2 border-[#B91C1C]">
-              <div className="font-editorial text-lg font-black tracking-tight text-[#B91C1C] dark:text-red-400 leading-tight">
+            <div className="px-2 pb-3 border-b-2 border-[#B91C1C] dark:border-white">
+              <div className="font-editorial text-lg font-black tracking-tight text-[#B91C1C] dark:text-white dark:uppercase dark:text-sm dark:tracking-[0.12em] leading-tight">
                 Heritage Commercial
               </div>
-              <div className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1">
+              <div className="text-[11px] text-neutral-500 dark:text-zinc-400 dark:font-mono-tabular dark:uppercase dark:tracking-wider mt-1">
                 Central Indiana Field Companion
               </div>
             </div>
@@ -1696,10 +1925,10 @@ export default function App() {
                     key={item.id}
                     type="button"
                     onClick={() => setActiveTab(item.id)}
-                    className={`w-full min-h-[42px] px-3 py-2 rounded-lg text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap ${
+                    className={`w-full min-h-[42px] px-3 py-2 rounded-lg dark:rounded-xs text-xs font-bold flex items-center justify-between gap-2 transition-colors cursor-pointer whitespace-nowrap dark:font-mono-tabular dark:uppercase dark:tracking-wider ${
                       isActive
-                        ? 'bg-[#B91C1C] text-white'
-                        : 'text-neutral-700 dark:text-neutral-400 hover:bg-red-50/70 dark:hover:bg-neutral-900 hover:text-[#B91C1C] dark:hover:text-red-300'
+                        ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black'
+                        : 'text-neutral-700 dark:text-zinc-400 hover:bg-red-50/70 dark:hover:bg-zinc-900 hover:text-[#B91C1C] dark:hover:text-white dark:border dark:border-transparent dark:hover:border-zinc-800'
                     }`}
                   >
                     <span className="inline-flex items-center gap-2.5">
@@ -1709,7 +1938,9 @@ export default function App() {
                     {item.id === 'calls' && pendingFollowUpCount > 0 && (
                       <span
                         className={`text-[11px] font-mono-tabular font-semibold ${
-                          isActive ? 'text-red-100' : 'text-[#B91C1C] dark:text-red-400'
+                          isActive
+                            ? 'text-red-100 dark:text-black'
+                            : 'text-[#B91C1C] dark:text-white'
                         }`}
                       >
                         {pendingFollowUpCount}
@@ -1725,44 +1956,44 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('calls')}
-                className="w-full text-left rounded-lg border border-[#B91C1C]/35 dark:border-red-500/40 bg-red-50/70 dark:bg-red-950/30 p-3 space-y-1 cursor-pointer hover:bg-red-50 dark:hover:bg-red-950/50 transition-colors"
+                className="w-full text-left rounded-lg dark:rounded-xs border border-[#B91C1C]/35 dark:border-zinc-600 bg-red-50/70 dark:bg-[#141414] p-3 space-y-1 cursor-pointer hover:bg-red-50 dark:hover:bg-zinc-900 transition-colors"
               >
-                <div className="flex items-center justify-between text-xs font-semibold text-[#B91C1C] dark:text-red-300">
+                <div className="flex items-center justify-between text-xs font-semibold text-[#B91C1C] dark:text-white dark:font-mono-tabular dark:uppercase">
                   <span>{runningSprint.label}</span>
                   <Clock className="w-3.5 h-3.5" />
                 </div>
                 <div className="font-mono-tabular text-lg font-bold text-neutral-900 dark:text-white">
                   {fmtMMSS(runningSprint.durationSeconds - runningSprint.elapsedSeconds)}
                 </div>
-                <div className="text-[11px] text-neutral-600 dark:text-neutral-400">
+                <div className="text-[11px] text-neutral-600 dark:text-zinc-400">
                   Return to active call block
                 </div>
               </button>
             )}
           </div>
 
-          {/* Sidebar Footer: User Profile, Gmail Status, Theme & Sign Out */}
-          <div className="pt-4 border-t border-neutral-200 dark:border-neutral-800 space-y-2.5">
+          {/* Sidebar Footer: Workspace Status, Theme & Optional Sign In */}
+          <div className="pt-4 border-t border-neutral-200 dark:border-zinc-800 space-y-2.5">
             <div className="px-2 space-y-0.5">
               <div className="text-xs font-bold text-neutral-900 dark:text-white truncate">
                 {displayName}
               </div>
-              <div className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate">
-                {authUser.email}
+              <div className="text-[11px] text-neutral-500 dark:text-zinc-400 truncate">
+                {authUser?.email || 'No login required'}
               </div>
-              <div className="flex items-center gap-2 pt-1 text-[10px] font-semibold">
-                <span className="text-[#B91C1C] dark:text-red-400 uppercase tracking-wide">
-                  {isAdmin ? 'Admin Seat' : 'Caller Seat'}
+              <div className="flex items-center gap-2 pt-1 text-[10px] font-semibold dark:font-mono-tabular">
+                <span className="text-[#B91C1C] dark:text-white uppercase tracking-wide">
+                  {authUser ? (isAdmin ? 'Admin Seat' : 'Caller Seat') : 'Open Access'}
                 </span>
-                <span className="text-neutral-400">·</span>
+                <span className="text-neutral-400 dark:text-zinc-600">·</span>
                 <span
                   className={
                     connectedGmailEmail
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-neutral-500 dark:text-neutral-400'
+                      ? 'text-emerald-600 dark:text-zinc-200'
+                      : 'text-neutral-500 dark:text-zinc-500'
                   }
                 >
-                  {connectedGmailEmail ? 'Gmail Ready' : 'Gmail Not Linked'}
+                  {connectedGmailEmail ? 'Workspace Ready' : 'Local Mode'}
                 </span>
               </div>
             </div>
@@ -1771,19 +2002,31 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setPrefs((prev) => ({ ...prev, darkMode: !prev.darkMode }))}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-900 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                className="min-h-[38px] px-2.5 py-1.5 rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 text-[11px] font-semibold text-neutral-700 dark:text-zinc-200 hover:bg-neutral-50 dark:hover:bg-zinc-900 dark:hover:border-white inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
               >
                 {prefs.darkMode ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
                 <span>{prefs.darkMode ? 'Light' : 'Dark'}</span>
               </button>
-              <button
-                type="button"
-                onClick={() => void handleSignOut()}
-                className="min-h-[38px] px-2.5 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-800 text-[11px] font-semibold text-neutral-700 dark:text-neutral-300 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-[#B91C1C] dark:hover:text-red-400 inline-flex items-center justify-center gap-1.5 cursor-pointer"
-              >
-                <LogOut className="w-3.5 h-3.5" />
-                <span>Sign Out</span>
-              </button>
+              {authUser ? (
+                <button
+                  type="button"
+                  onClick={() => void handleSignOut()}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 text-[11px] font-semibold text-neutral-700 dark:text-zinc-300 hover:bg-red-50 dark:hover:bg-zinc-900 hover:text-[#B91C1C] dark:hover:text-white dark:hover:border-white inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span>Sign Out</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isSigningIn}
+                  onClick={() => void handleSignIn()}
+                  className="min-h-[38px] px-2.5 py-1.5 rounded-lg dark:rounded-xs border border-neutral-200 dark:border-zinc-700 text-[11px] font-semibold text-neutral-700 dark:text-zinc-300 hover:bg-red-50 dark:hover:bg-zinc-900 hover:text-[#B91C1C] dark:hover:text-white dark:hover:border-white inline-flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                >
+                  <LogIn className="w-3.5 h-3.5" />
+                  <span>{isSigningIn ? 'Signing In...' : 'Sign In'}</span>
+                </button>
+              )}
             </div>
           </div>
         </aside>
@@ -1791,8 +2034,8 @@ export default function App() {
         {/* Main Content Area */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Compact Mobile Top Header */}
-          <header className="md:hidden sticky top-0 z-30 h-13 px-4 bg-white/95 dark:bg-[#140F0F]/95 backdrop-blur border-b-2 border-[#B91C1C] flex items-center justify-between gap-2">
-            <span className="font-editorial text-base font-black text-[#B91C1C] dark:text-red-400 whitespace-nowrap truncate">
+          <header className="md:hidden sticky top-0 z-30 h-13 px-4 bg-white/95 dark:bg-[#0B0B0B]/95 backdrop-blur border-b-2 border-[#B91C1C] dark:border-white flex items-center justify-between gap-2">
+            <span className="font-editorial text-base font-black text-[#B91C1C] dark:text-white dark:uppercase dark:text-sm dark:tracking-[0.1em] whitespace-nowrap truncate">
               Heritage Commercial
             </span>
             <div className="flex items-center gap-1.5 shrink-0">
@@ -1800,7 +2043,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('calls')}
-                  className="font-mono-tabular text-xs font-bold text-[#B91C1C] dark:text-red-400 inline-flex items-center gap-1 px-2 py-1 rounded bg-red-50 dark:bg-red-950/40 cursor-pointer"
+                  className="font-mono-tabular text-xs font-bold text-[#B91C1C] dark:text-black inline-flex items-center gap-1 px-2 py-1 rounded dark:rounded-xs bg-red-50 dark:bg-white cursor-pointer"
                 >
                   <Clock className="w-3.5 h-3.5" />
                   {fmtMMSS(runningSprint.durationSeconds - runningSprint.elapsedSeconds)}
@@ -1810,7 +2053,7 @@ export default function App() {
                 type="button"
                 onClick={() => setPrefs((prev) => ({ ...prev, darkMode: !prev.darkMode }))}
                 aria-label="Toggle color theme"
-                className="w-10 h-10 rounded-lg text-neutral-600 dark:text-neutral-300 inline-flex items-center justify-center cursor-pointer"
+                className="w-10 h-10 rounded-lg dark:rounded-xs text-neutral-600 dark:text-zinc-200 hover:bg-neutral-100 dark:hover:bg-zinc-900 inline-flex items-center justify-center cursor-pointer"
               >
                 {prefs.darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
               </button>
@@ -1826,6 +2069,7 @@ export default function App() {
                 callLogs={callLogs}
                 sprints={prefs.sprints}
                 activeSprintId={activeSprintId}
+                darkMode={prefs.darkMode}
                 initialSearchQuery={callsSearchJump}
                 latestCaptureMinutes={latestCaptureMinutes}
                 connectedGmailEmail={connectedGmailEmail}
@@ -1846,8 +2090,11 @@ export default function App() {
                 onApplyApprovedIntake={handleApplyApprovedIntake}
                 onSaveAccountThread={handleSaveAccountThread}
                 onMarkFollowUpShared={handleMarkFollowUpShared}
+                onUpdateCallLogSummary={handleUpdateCallLogSummary}
                 onUpdateAccountProfile={handleUpdateAccountProfile}
+                onSyncAccountNotes={handleSyncAccountNotes}
                 onNotify={notify}
+                onMarkAccountsExported={handleMarkAccountsExported}
                 onQuickReserveCountySlot={handleQuickReserveCountySlot}
               />
             )}
@@ -1883,17 +2130,6 @@ export default function App() {
               />
             )}
 
-            {activeTab === 'roi' && (
-              <RoiIntakeWorkspace
-                roi={prefs.roi}
-                customLeads={customLeads}
-                onChangeRoi={(next) => setPrefs((prev) => ({ ...prev, roi: next }))}
-                onAddProspectLead={handleAddProspectLead}
-                onExportProspectsCsv={handleExportProspectsCsv}
-                onExportFull88Csv={handleExportFull88Csv}
-              />
-            )}
-
             {activeTab === 'training' && (
               <TrainingWorkspace
                 isAdmin={isAdmin}
@@ -1902,16 +2138,35 @@ export default function App() {
                 onPublishModuleVideo={handlePublishModuleVideo}
                 onToggleStep={handleToggleTrainingStep}
                 onSubmitQuiz={handleSubmitTrainingQuiz}
-                onNavigateTab={setActiveTab}
+                onNavigateTab={(tab) => {
+                  if (tab === 'portfolio') {
+                    setPortfolioSection('roi');
+                  }
+                  setActiveTab(tab);
+                }}
                 onNotify={notify}
               />
             )}
 
-            {activeTab === 'portfolio' && <PortfolioWorkspace onNotify={notify} />}
+            {activeTab === 'portfolio' && (
+              <PortfolioWorkspace
+                accounts={accounts}
+                roi={prefs.roi}
+                customLeads={customLeads}
+                activeSection={portfolioSection}
+                onChangeSection={setPortfolioSection}
+                onChangeRoi={(next) => setPrefs((prev) => ({ ...prev, roi: next }))}
+                onAddProspectLead={handleAddProspectLead}
+                onExportProspectsCsv={handleExportProspectsCsv}
+                onExportFull88Csv={handleExportFull88Csv}
+                onOpenCrmExport={() => setRoiCrmExportOpen(true)}
+                onNotify={notify}
+              />
+            )}
 
             {activeTab === 'team' && (
               <TeamManagementWorkspace
-                currentUserEmail={authUser.email || ''}
+                currentUserEmail={authUser?.email || ADMIN_EMAIL}
                 isAdmin={isAdmin}
                 teamMembers={teamMembers}
                 callLogs={callLogs}
@@ -1928,7 +2183,7 @@ export default function App() {
           {/* Phone Bottom Navigation Dock (5 Touch-Friendly Targets + More Drawer) */}
           <nav
             aria-label="Mobile Navigation"
-            className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/95 dark:bg-[#140F0F]/95 backdrop-blur border-t border-red-100 dark:border-neutral-800 grid grid-cols-5"
+            className="md:hidden fixed bottom-0 left-0 right-0 z-30 h-15 bg-white/95 dark:bg-[#0B0B0B]/95 backdrop-blur border-t border-red-100 dark:border-zinc-800 grid grid-cols-5"
           >
             {MOBILE_PRIMARY_TABS.map((tabId) => {
               const item = NAV_ITEMS.find((n) => n.id === tabId)!;
@@ -1942,16 +2197,16 @@ export default function App() {
                     setActiveTab(item.id);
                     setMobileMenuOpen(false);
                   }}
-                  className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors relative ${
+                  className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium dark:font-mono-tabular cursor-pointer transition-colors relative ${
                     isActive
-                      ? 'text-[#B91C1C] dark:text-red-400 font-bold'
-                      : 'text-neutral-500 dark:text-neutral-400'
+                      ? 'text-[#B91C1C] dark:text-white font-bold dark:border-t-2 dark:border-white'
+                      : 'text-neutral-500 dark:text-zinc-500'
                   }`}
                 >
                   <Icon className="w-4 h-4" />
                   <span className="truncate">{item.shortLabel}</span>
                   {item.id === 'calls' && pendingFollowUpCount > 0 && (
-                    <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-[#B91C1C]" />
+                    <span className="absolute top-1.5 right-3 w-2 h-2 rounded-full bg-[#B91C1C] dark:bg-white" />
                   )}
                 </button>
               );
@@ -1959,10 +2214,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => setMobileMenuOpen((v) => !v)}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer transition-colors ${
-                mobileMenuOpen || activeTab === 'roi' || activeTab === 'portfolio' || activeTab === 'team'
-                  ? 'text-[#B91C1C] dark:text-red-400 font-bold'
-                  : 'text-neutral-500 dark:text-neutral-400'
+              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium dark:font-mono-tabular cursor-pointer transition-colors ${
+                mobileMenuOpen || activeTab === 'capture' || activeTab === 'team'
+                  ? 'text-[#B91C1C] dark:text-white font-bold'
+                  : 'text-neutral-500 dark:text-zinc-500'
               }`}
             >
               {mobileMenuOpen ? <X className="w-4 h-4" /> : <Menu className="w-4 h-4" />}
@@ -1970,30 +2225,32 @@ export default function App() {
             </button>
           </nav>
 
-          {/* Phone "More" Slide-Up Sheet (ROI, Portfolio, Team, Gmail, Sign Out) */}
+          {/* Phone "More" Slide-Up Sheet (Capture, Team, Gmail, Optional Sign In) */}
           {mobileMenuOpen && (
-            <div className="md:hidden fixed inset-0 z-40 bg-black/60 backdrop-blur-xs flex items-end">
-              <div className="w-full bg-white dark:bg-[#181212] border-t border-red-200 dark:border-neutral-800 rounded-t-2xl p-5 pb-20 space-y-4 shadow-2xl">
-                <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-800 pb-3">
+            <div className="md:hidden fixed inset-0 z-40 bg-black/75 backdrop-blur-xs flex items-end">
+              <div className="w-full bg-white dark:bg-[#0E0E0E] border-t border-red-200 dark:border-zinc-700 rounded-t-2xl dark:rounded-t-xs p-5 pb-20 space-y-4 shadow-2xl">
+                <div className="flex items-center justify-between border-b border-neutral-200 dark:border-zinc-800 pb-3">
                   <div>
                     <div className="text-sm font-bold text-neutral-900 dark:text-white">
                       {displayName}
                     </div>
-                    <div className="text-xs text-neutral-500 dark:text-neutral-400">
-                      {authUser.email} · {isAdmin ? 'Admin' : 'Caller'}
+                    <div className="text-xs text-neutral-500 dark:text-zinc-400">
+                      {authUser?.email
+                        ? `${authUser.email} · ${isAdmin ? 'Admin' : 'Caller'}`
+                        : 'Open access · No login required'}
                     </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => setMobileMenuOpen(false)}
-                    className="w-9 h-9 rounded-lg text-neutral-500 inline-flex items-center justify-center cursor-pointer"
+                    className="w-9 h-9 rounded-lg dark:rounded-xs text-neutral-500 dark:text-zinc-400 inline-flex items-center justify-center cursor-pointer"
                   >
                     <X className="w-4 h-4" />
                   </button>
                 </div>
 
                 <div className="grid grid-cols-1 gap-2">
-                  {(['roi', 'portfolio', 'team'] as NavTab[]).map((tabId) => {
+                  {(['capture', 'team'] as NavTab[]).map((tabId) => {
                     const item = NAV_ITEMS.find((n) => n.id === tabId)!;
                     const Icon = item.icon;
                     return (
@@ -2004,10 +2261,10 @@ export default function App() {
                           setActiveTab(item.id);
                           setMobileMenuOpen(false);
                         }}
-                        className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl text-sm font-semibold flex items-center gap-3 cursor-pointer ${
+                        className={`w-full min-h-[46px] px-4 py-2.5 rounded-xl dark:rounded-xs text-sm font-semibold flex items-center gap-3 cursor-pointer ${
                           activeTab === item.id
-                            ? 'bg-[#B91C1C] text-white'
-                            : 'bg-neutral-50 dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200'
+                            ? 'bg-[#B91C1C] text-white dark:bg-white dark:text-black'
+                            : 'bg-neutral-50 dark:bg-[#141414] dark:border dark:border-zinc-800 text-neutral-800 dark:text-zinc-200'
                         }`}
                       >
                         <Icon className="w-4 h-4" />
@@ -2022,25 +2279,42 @@ export default function App() {
                       setMobileMenuOpen(false);
                       void handleConnectGmail();
                     }}
-                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-red-200 dark:border-neutral-700 text-sm font-semibold text-neutral-800 dark:text-neutral-200 flex items-center justify-between cursor-pointer"
+                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl dark:rounded-xs border border-red-200 dark:border-zinc-700 text-sm font-semibold text-neutral-800 dark:text-zinc-200 flex items-center justify-between cursor-pointer"
                   >
                     <span className="inline-flex items-center gap-3">
-                      <Mail className="w-4 h-4 text-[#B91C1C] dark:text-red-400" />
-                      <span>{connectedGmailEmail ? 'Reconnect Gmail' : 'Connect Gmail'}</span>
+                      <Mail className="w-4 h-4 text-[#B91C1C] dark:text-white" />
+                      <span>
+                        {connectedGmailEmail ? 'Reconnect Gmail & Calendar' : 'Connect Gmail & Calendar'}
+                      </span>
                     </span>
-                    <span className="text-[11px] text-neutral-500">
+                    <span className="text-[11px] text-neutral-500 dark:text-zinc-400">
                       {connectedGmailEmail ? 'Linked' : 'Not linked'}
                     </span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => void handleSignOut()}
-                    className="w-full min-h-[46px] px-4 py-2.5 rounded-xl border border-neutral-200 dark:border-neutral-800 text-sm font-semibold text-[#B91C1C] dark:text-red-400 flex items-center gap-3 cursor-pointer"
-                  >
-                    <LogOut className="w-4 h-4" />
-                    <span>Sign Out</span>
-                  </button>
+                  {authUser ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleSignOut()}
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl dark:rounded-xs border border-neutral-200 dark:border-zinc-700 text-sm font-semibold text-[#B91C1C] dark:text-zinc-200 flex items-center gap-3 cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" />
+                      <span>Sign Out</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={isSigningIn}
+                      onClick={() => {
+                        setMobileMenuOpen(false);
+                        void handleSignIn();
+                      }}
+                      className="w-full min-h-[46px] px-4 py-2.5 rounded-xl dark:rounded-xs border border-neutral-200 dark:border-zinc-700 text-sm font-semibold text-neutral-800 dark:text-zinc-200 flex items-center gap-3 cursor-pointer disabled:opacity-60"
+                    >
+                      <LogIn className="w-4 h-4" />
+                      <span>{isSigningIn ? 'Signing In...' : 'Optional Sign In (Cloud Sync)'}</span>
+                    </button>
+                  )}
                 </div>
               </div>
             </div>
@@ -2048,14 +2322,27 @@ export default function App() {
         </div>
       </div>
 
+      {roiCrmExportOpen && (
+        <CrmExportModal
+          open={roiCrmExportOpen}
+          onClose={() => setRoiCrmExportOpen(false)}
+          accounts={accounts}
+          callLogs={callLogs}
+          progressByCrmId={progressByCrmId}
+          defaultScope="accountsWithCalls"
+          onMarkAccountsExported={handleMarkAccountsExported}
+          onNotify={notify}
+        />
+      )}
+
       {/* Transient Toast Feedback */}
       {toastMessage && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-18 md:bottom-6 right-4 sm:right-6 z-50 bg-neutral-950 dark:bg-white text-white dark:text-neutral-950 px-4 py-2.5 rounded-lg shadow-xl border border-red-500/30 text-xs font-semibold inline-flex items-center gap-2 max-w-[90vw]"
+          className="fixed bottom-18 md:bottom-6 right-4 sm:right-6 z-50 bg-neutral-950 dark:bg-white text-white dark:text-black px-4 py-2.5 rounded-lg dark:rounded-xs shadow-xl border border-red-500/30 dark:border-zinc-300 text-xs font-semibold dark:font-mono-tabular inline-flex items-center gap-2 max-w-[90vw]"
         >
-          <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-emerald-600 shrink-0" />
+          <CheckCircle2 className="w-4 h-4 text-emerald-400 dark:text-black shrink-0" />
           <span>{toastMessage}</span>
         </div>
       )}

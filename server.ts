@@ -320,6 +320,205 @@ async function startServer() {
     }
   });
 
+  // 3. AI-Driven Call Log Summary Generator (gemini-4-hydrogen)
+  app.post('/api/calls/summarize', requireVerifiedFirebaseUser, async (req, res) => {
+    const ai = getGeminiClient();
+    if (!ai) {
+      res.status(503).json({
+        error: 'Gemini API key is not configured on the server. Check Settings > Secrets.',
+      });
+      return;
+    }
+
+    const body = req.body as {
+      transcript?: unknown;
+      context?: {
+        company?: string;
+        contact?: string;
+        county?: string;
+        trade?: string;
+        stage?: string;
+        outcome?: string;
+      };
+    };
+
+    const transcript =
+      typeof body?.transcript === 'string' ? body.transcript.trim().slice(0, 14000) : '';
+    const ctx = body?.context ?? {};
+
+    if (!transcript || transcript.length < 10) {
+      res.status(400).json({
+        error: 'A call transcript with at least 10 characters is required to generate an AI summary.',
+      });
+      return;
+    }
+
+    const cleanNoEmDash = (value: string) =>
+      value.replaceAll('—', ', ').replaceAll('–', '-').replace(/\s+/g, ' ').trim();
+
+    const prompt = [
+      'You are a commercial B2B sales analyst for Heritage Commercial Partners in Central Indiana.',
+      'Analyze the transcribed call text below and produce an accurate, structured executive summary categorizing the key takeaways.',
+      '',
+      'STRICT RULES:',
+      '- Base every takeaway strictly on what is actually stated in the transcript. If a topic such as budget or timeline was not discussed, set its status/window to "Not Discussed" and briefly note that it should be confirmed on the next touch.',
+      '- Keep each field crisp, specific, and immediately useful for sales follow-up.',
+      '- Never use em dashes (—) or double hyphens (--).',
+      '- Keep all fields concise so the combined formatted summary stays comfortably under 1,400 characters.',
+      '',
+      'CALL CONTEXT:',
+      `Company: ${ctx.company || 'Unknown'}`,
+      `Contact: ${ctx.contact || 'Unknown'}`,
+      `County: ${ctx.county || 'Central Indiana'}`,
+      `Trade: ${ctx.trade || 'Commercial Services'}`,
+      `Stage: ${ctx.stage || 'initialContact'}`,
+      `Outcome: ${ctx.outcome || 'connected'}`,
+      '',
+      'TRANSCRIBED CALL TEXT:',
+      transcript,
+    ].join('\n');
+
+    try {
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              overview: {
+                type: Type.STRING,
+                description: '1 to 2 sentence overview of what happened on the call.',
+              },
+              projectInterest: {
+                type: Type.OBJECT,
+                properties: {
+                  level: {
+                    type: Type.STRING,
+                    description: 'One of: High, Moderate, Exploratory, Low, Not Discussed.',
+                  },
+                  detail: {
+                    type: Type.STRING,
+                    description: 'Concrete summary of the prospect interest in services, Proof Pilot, or county exclusivity.',
+                  },
+                },
+                required: ['level', 'detail'],
+              },
+              budgetStatus: {
+                type: Type.OBJECT,
+                properties: {
+                  status: {
+                    type: Type.STRING,
+                    description: 'One of: Confirmed, Open / Exploring, Constrained, Needs Partner Approval, Not Discussed.',
+                  },
+                  detail: {
+                    type: Type.STRING,
+                    description: 'Summary of job value, pricing feedback, ROI math, or budget authority discussed.',
+                  },
+                },
+                required: ['status', 'detail'],
+              },
+              decisionTimeline: {
+                type: Type.OBJECT,
+                properties: {
+                  window: {
+                    type: Type.STRING,
+                    description: 'Short timeline label such as Immediate, This Month, Next Quarter, Callback Scheduled, or Not Discussed.',
+                  },
+                  detail: {
+                    type: Type.STRING,
+                    description: 'Details on target dates, seasonal constraints, or scheduling.',
+                  },
+                },
+                required: ['window', 'detail'],
+              },
+              keyPainPoints: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: 'Up to 3 concrete pain points or objections raised on the call.',
+              },
+              nextSteps: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+                description: '1 to 3 concrete next steps agreed or needed after the call.',
+              },
+            },
+            required: [
+              'overview',
+              'projectInterest',
+              'budgetStatus',
+              'decisionTimeline',
+              'keyPainPoints',
+              'nextSteps',
+            ],
+          },
+        },
+      });
+
+      const rawJson = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawJson) as {
+        overview?: string;
+        projectInterest?: { level?: string; detail?: string };
+        budgetStatus?: { status?: string; detail?: string };
+        decisionTimeline?: { window?: string; detail?: string };
+        keyPainPoints?: string[];
+        nextSteps?: string[];
+      };
+
+      const structured = {
+        overview: cleanNoEmDash(parsed.overview || ''),
+        projectInterest: {
+          level: cleanNoEmDash(parsed.projectInterest?.level || 'Not Discussed'),
+          detail: cleanNoEmDash(
+            parsed.projectInterest?.detail || 'No explicit project interest captured in transcript.'
+          ),
+        },
+        budgetStatus: {
+          status: cleanNoEmDash(parsed.budgetStatus?.status || 'Not Discussed'),
+          detail: cleanNoEmDash(
+            parsed.budgetStatus?.detail || 'Budget and job value were not explicitly discussed.'
+          ),
+        },
+        decisionTimeline: {
+          window: cleanNoEmDash(parsed.decisionTimeline?.window || 'Not Discussed'),
+          detail: cleanNoEmDash(
+            parsed.decisionTimeline?.detail || 'No decision timeline specified on the call.'
+          ),
+        },
+        keyPainPoints: Array.isArray(parsed.keyPainPoints)
+          ? parsed.keyPainPoints.map((s) => cleanNoEmDash(String(s))).filter(Boolean).slice(0, 4)
+          : [],
+        nextSteps: Array.isArray(parsed.nextSteps)
+          ? parsed.nextSteps.map((s) => cleanNoEmDash(String(s))).filter(Boolean).slice(0, 4)
+          : [],
+      };
+
+      const lines = [
+        structured.overview ? `Overview: ${structured.overview}` : '',
+        `Project Interest (${structured.projectInterest.level}): ${structured.projectInterest.detail}`,
+        `Budget Status (${structured.budgetStatus.status}): ${structured.budgetStatus.detail}`,
+        `Decision Timeline (${structured.decisionTimeline.window}): ${structured.decisionTimeline.detail}`,
+        structured.keyPainPoints.length > 0
+          ? `Key Pain Points: ${structured.keyPainPoints.join('; ')}`
+          : '',
+        structured.nextSteps.length > 0
+          ? `Next Steps: ${structured.nextSteps.join('; ')}`
+          : '',
+      ].filter(Boolean);
+
+      const extractedSummary = lines.join('\n').slice(0, 1480);
+
+      res.json({
+        extractedSummary,
+        structured,
+      });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Call summary generation failed.';
+      res.status(502).json({ error: `Call summary generation failed: ${message}` });
+    }
+  });
+
   if (IS_PROD) {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
