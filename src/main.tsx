@@ -1,5 +1,6 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
+import { AppErrorBoundary } from './components/AuthGate.tsx';
 import './index.css';
 
 // Tier-1 Google Maps Platform auth & tile quota listeners
@@ -15,4 +16,8 @@ console.error = (...args: unknown[]) => {
   }
 };
 
-createRoot(document.getElementById('root')!).render(<App />);
+createRoot(document.getElementById('root')!).render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>
+);

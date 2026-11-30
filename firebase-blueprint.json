@@ -1,0 +1,191 @@
+{
+  "entities": {
+    "TeamMember": {
+      "title": "TeamMember",
+      "description": "Authorized Heritage Commercial Partners team seat (initial 4 seats + admin-expandable roster).",
+      "type": "object",
+      "properties": {
+        "seatId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 200 },
+        "role": { "type": "string", "enum": ["admin", "caller"] },
+        "status": { "type": "string", "enum": ["active", "invited"] },
+        "assignedCounties": { "type": "string", "maxLength": 200 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["seatId", "name", "email", "role", "status", "assignedCounties", "createdAt", "updatedAt"]
+    },
+    "AccountRecord": {
+      "title": "AccountRecord",
+      "description": "Audited or custom commercial account with intake-routed fields, stage progress, and canonical Gmail thread metadata.",
+      "type": "object",
+      "properties": {
+        "crmId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "company": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "vertical": { "type": "string", "maxLength": 120 },
+        "county": { "type": "string", "maxLength": 80 },
+        "decisionMaker": { "type": "string", "maxLength": 160 },
+        "phone": { "type": "string", "maxLength": 60 },
+        "email": { "type": "string", "maxLength": 200 },
+        "auditFinding": { "type": "string", "maxLength": 1500 },
+        "estimatedDealValue": { "type": "number" },
+        "stage": { "type": "string", "enum": ["initialContact", "discovery", "proofPilotPitch", "followUp", "onboarding"] },
+        "mood": { "type": "string", "enum": ["busy", "skeptical", "overwhelmed", "readyToMove"] },
+        "proficiency": { "type": "string", "enum": ["fieldOwnerSimple", "hasOfficeManager", "systemsSavvy"] },
+        "gmailThreadId": { "type": "string", "maxLength": 200 },
+        "lastMessageId": { "type": "string", "maxLength": 300 },
+        "threadSubject": { "type": "string", "maxLength": 240 },
+        "threadStartedAt": { "type": "string", "maxLength": 64 },
+        "lastEmailSentAt": { "type": "string", "maxLength": 64 },
+        "emailCount": { "type": "number" },
+        "isCustomLead": { "type": "boolean" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["crmId", "company", "county", "ownerUid", "updatedAt"]
+    },
+    "CallLogRecord": {
+      "title": "CallLogRecord",
+      "description": "Transcribed call record with extracted intake proposal, approval state, and 15-minute follow-up SLA.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountCrmId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "company": { "type": "string", "minLength": 1, "maxLength": 180 },
+        "contact": { "type": "string", "maxLength": 160 },
+        "county": { "type": "string", "maxLength": 80 },
+        "trade": { "type": "string", "maxLength": 120 },
+        "stage": { "type": "string", "enum": ["initialContact", "discovery", "proofPilotPitch", "followUp", "onboarding"] },
+        "durationSeconds": { "type": "number" },
+        "transcript": { "type": "string", "maxLength": 12000 },
+        "transcriptionMethod": { "type": "string", "enum": ["gemini-audio", "live-speech", "manual"] },
+        "outcome": { "type": "string", "enum": ["connected", "voicemail", "meetingBooked", "callback", "notInterested"] },
+        "followUpDueAt": { "type": "number" },
+        "followUpShared": { "type": "boolean" },
+        "intakeApproved": { "type": "boolean" },
+        "followUpDraftSubject": { "type": "string", "maxLength": 240 },
+        "followUpDraftBody": { "type": "string", "maxLength": 6000 },
+        "gmailThreadId": { "type": "string", "maxLength": 200 },
+        "gmailMessageId": { "type": "string", "maxLength": 300 },
+        "mood": { "type": "string", "enum": ["busy", "skeptical", "overwhelmed", "readyToMove"] },
+        "proficiency": { "type": "string", "enum": ["fieldOwnerSimple", "hasOfficeManager", "systemsSavvy"] },
+        "callerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "callerName": { "type": "string", "maxLength": 120 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "accountCrmId", "company", "county", "stage", "durationSeconds", "transcript", "outcome", "followUpDueAt", "followUpShared", "callerUid", "createdAt", "updatedAt"]
+    },
+    "TerritorySlotRecord": {
+      "title": "TerritorySlotRecord",
+      "description": "Central Indiana county x trade exclusive territory slot status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "county": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "trade": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "status": { "type": "string", "enum": ["open", "pending", "claimed"] },
+        "partnerNotes": { "type": "string", "maxLength": 1000 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "county", "trade", "status", "partnerNotes", "updatedByUid", "updatedAt"]
+    },
+    "TrainingModuleVideo": {
+      "title": "TrainingModuleVideo",
+      "description": "Shared video configuration and published URL for a Heritage Workflow Training Academy module.",
+      "type": "object",
+      "properties": {
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "videoUrl": { "type": "string", "maxLength": 1000 },
+        "videoTitle": { "type": "string", "maxLength": 200 },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["moduleId", "videoUrl", "videoTitle", "updatedByUid", "updatedAt"]
+    },
+    "TrainingProgress": {
+      "title": "TrainingProgress",
+      "description": "Individual team member completion state for a Heritage workflow training module.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "moduleId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "completedStepIds": { "type": "array" },
+        "quizPassed": { "type": "boolean" },
+        "quizScore": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "userId", "moduleId", "completedStepIds", "quizPassed", "updatedAt"]
+    },
+    "ClientIssueRecord": {
+      "title": "ClientIssueRecord",
+      "description": "Voice-captured or call-routed client issue card.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["leadVolume", "gbpVisibility", "websiteConversion", "followUpSpeed", "territoryCompetition", "other"] },
+        "headline": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "transcript": { "type": "string", "maxLength": 4000 },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "category", "headline", "transcript", "createdByUid", "createdAt"]
+    },
+    "SiteWalkthroughRecord": {
+      "title": "SiteWalkthroughRecord",
+      "description": "Paced site walkthrough capture estimate.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "location": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "durationSeconds": { "type": "number" },
+        "zones": { "type": "array" },
+        "complexity": { "type": "string", "enum": ["standard", "detailed", "multiArea"] },
+        "estimatedCaptureMinutes": { "type": "number" },
+        "fastPanWarnings": { "type": "number" },
+        "createdByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "location", "durationSeconds", "zones", "complexity", "estimatedCaptureMinutes", "fastPanWarnings", "createdByUid", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/teamMembers/{seatId}": {
+      "schema": { "$ref": "#/entities/TeamMember" },
+      "description": "Team seats and role permissions (initial 4 seats + admin-expandable)."
+    },
+    "/accounts/{crmId}": {
+      "schema": { "$ref": "#/entities/AccountRecord" },
+      "description": "Synced commercial account updates, intake fields, and canonical Gmail threads."
+    },
+    "/callLogs/{logId}": {
+      "schema": { "$ref": "#/entities/CallLogRecord" },
+      "description": "Transcribed calls, intake approval proposals, and 15-minute follow-up logs."
+    },
+    "/territorySlots/{slotId}": {
+      "schema": { "$ref": "#/entities/TerritorySlotRecord" },
+      "description": "42 Central Indiana county x trade exclusivity slots."
+    },
+    "/trainingModules/{moduleId}": {
+      "schema": { "$ref": "#/entities/TrainingModuleVideo" },
+      "description": "Shared video links and metadata for the 3 core Heritage workflow training modules."
+    },
+    "/trainingProgress/{progressId}": {
+      "schema": { "$ref": "#/entities/TrainingProgress" },
+      "description": "Per-user training step and scenario quiz completion records."
+    },
+    "/clientIssues/{issueId}": {
+      "schema": { "$ref": "#/entities/ClientIssueRecord" },
+      "description": "Captured client issues from field voice notes or call intake routing."
+    },
+    "/siteWalkthroughs/{wtId}": {
+      "schema": { "$ref": "#/entities/SiteWalkthroughRecord" },
+      "description": "Paced site walkthrough capture duration estimates."
+    }
+  }
+}

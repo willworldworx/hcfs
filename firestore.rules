@@ -1,0 +1,435 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'webwilla@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/teamMembers/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/teamMembers/$(request.auth.uid)).data.role == 'admin' &&
+        get(/databases/$(database)/documents/teamMembers/$(request.auth.uid)).data.status == 'active'
+      );
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalNumber(data, key) {
+      return !(key in data) || (data[key] is int || data[key] is float);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidTeamMember(data) {
+      return data.keys().hasAll(['seatId', 'name', 'email', 'role', 'status', 'assignedCounties', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['seatId', 'name', 'email', 'role', 'status', 'assignedCounties', 'uid', 'createdAt', 'updatedAt']) &&
+        isValidId(data.seatId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.email is string && data.email.size() <= 200 &&
+        data.role in ['admin', 'caller'] &&
+        data.status in ['active', 'invited'] &&
+        data.assignedCounties is string && data.assignedCounties.size() <= 200 &&
+        isOptionalString(data, 'uid', 128) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidAccount(data) {
+      return data.keys().hasAll(['crmId', 'company', 'county', 'ownerUid', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'crmId', 'company', 'vertical', 'county', 'location', 'tier',
+          'website', 'siteStatus', 'track', 'trackKey', 'preBuildValue',
+          'decisionMaker', 'phone', 'email', 'auditFinding', 'estimatedDealValue',
+          'stage', 'mood', 'proficiency',
+          'gmailThreadId', 'lastMessageId', 'threadSubject', 'threadStartedAt', 'lastEmailSentAt', 'emailCount',
+          'completedStages', 'stageNotes', 'stageTimestamps',
+          'isCustomLead', 'exportedToCRM', 'ownerUid', 'updatedAt'
+        ]) &&
+        isValidId(data.crmId) &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 180 &&
+        data.county is string && data.county.size() >= 1 && data.county.size() <= 80 &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'vertical', 120) &&
+        isOptionalString(data, 'location', 160) &&
+        isOptionalString(data, 'tier', 60) &&
+        isOptionalString(data, 'website', 300) &&
+        isOptionalString(data, 'siteStatus', 120) &&
+        isOptionalString(data, 'track', 120) &&
+        isOptionalString(data, 'trackKey', 4) &&
+        isOptionalNumber(data, 'preBuildValue') &&
+        isOptionalString(data, 'decisionMaker', 160) &&
+        isOptionalString(data, 'phone', 60) &&
+        isOptionalString(data, 'email', 200) &&
+        isOptionalString(data, 'auditFinding', 1500) &&
+        isOptionalNumber(data, 'estimatedDealValue') &&
+        isOptionalString(data, 'stage', 40) &&
+        isOptionalString(data, 'mood', 40) &&
+        isOptionalString(data, 'proficiency', 40) &&
+        isOptionalString(data, 'gmailThreadId', 200) &&
+        isOptionalString(data, 'lastMessageId', 300) &&
+        isOptionalString(data, 'threadSubject', 240) &&
+        isOptionalString(data, 'threadStartedAt', 64) &&
+        isOptionalString(data, 'lastEmailSentAt', 64) &&
+        isOptionalNumber(data, 'emailCount') &&
+        (!( 'completedStages' in data ) || (data.completedStages is list && data.completedStages.size() <= 10)) &&
+        (!( 'stageNotes' in data ) || data.stageNotes is map) &&
+        (!( 'stageTimestamps' in data ) || data.stageTimestamps is map) &&
+        isOptionalBool(data, 'isCustomLead') &&
+        isOptionalBool(data, 'exportedToCRM');
+    }
+
+    function isValidCallLog(data) {
+      return data.keys().hasAll([
+          'id', 'accountCrmId', 'company', 'contact', 'county', 'trade', 'stage',
+          'durationSeconds', 'transcript', 'outcome', 'followUpDueAt', 'followUpShared',
+          'mood', 'proficiency', 'callerUid', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'accountCrmId', 'company', 'contact', 'county', 'trade', 'stage',
+          'startedAt', 'durationSeconds', 'transcript', 'transcriptionMethod', 'outcome',
+          'followUpDueAt', 'followUpShared', 'followUpSentAt', 'intakeApproved',
+          'followUpDraftSubject', 'followUpDraftBody', 'gmailThreadId', 'gmailMessageId',
+          'extractedSummary', 'mood', 'proficiency', 'sprintSessionId',
+          'callerUid', 'callerName', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) &&
+        data.accountCrmId is string && data.accountCrmId.size() >= 1 && data.accountCrmId.size() <= 128 &&
+        data.company is string && data.company.size() >= 1 && data.company.size() <= 180 &&
+        data.contact is string && data.contact.size() <= 160 &&
+        data.county is string && data.county.size() <= 80 &&
+        data.trade is string && data.trade.size() <= 120 &&
+        data.stage in ['initialContact', 'discovery', 'proofPilotPitch', 'followUp', 'onboarding'] &&
+        (data.durationSeconds is int || data.durationSeconds is float) && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+        data.transcript is string && data.transcript.size() <= 12000 &&
+        data.outcome in ['connected', 'voicemail', 'meetingBooked', 'callback', 'notInterested'] &&
+        (data.followUpDueAt is int || data.followUpDueAt is float) &&
+        data.followUpShared is bool &&
+        data.mood in ['busy', 'skeptical', 'overwhelmed', 'readyToMove'] &&
+        data.proficiency in ['fieldOwnerSimple', 'hasOfficeManager', 'systemsSavvy'] &&
+        data.callerUid is string && data.callerUid.size() >= 1 && data.callerUid.size() <= 128 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp &&
+        isOptionalString(data, 'startedAt', 64) &&
+        isOptionalString(data, 'transcriptionMethod', 40) &&
+        isOptionalString(data, 'followUpSentAt', 64) &&
+        isOptionalBool(data, 'intakeApproved') &&
+        isOptionalString(data, 'followUpDraftSubject', 240) &&
+        isOptionalString(data, 'followUpDraftBody', 6000) &&
+        isOptionalString(data, 'gmailThreadId', 200) &&
+        isOptionalString(data, 'gmailMessageId', 300) &&
+        isOptionalString(data, 'extractedSummary', 1500) &&
+        isOptionalString(data, 'sprintSessionId', 20) &&
+        isOptionalString(data, 'callerName', 120);
+    }
+
+    function isValidTerritorySlot(data) {
+      return data.keys().hasAll(['id', 'county', 'trade', 'status', 'partnerNotes', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'county', 'trade', 'status', 'partnerNotes', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.county is string && data.county.size() >= 1 && data.county.size() <= 80 &&
+        data.trade is string && data.trade.size() >= 1 && data.trade.size() <= 120 &&
+        data.status in ['open', 'pending', 'claimed'] &&
+        data.partnerNotes is string && data.partnerNotes.size() <= 1000 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainingModule(data) {
+      return data.keys().hasAll(['moduleId', 'videoUrl', 'videoTitle', 'updatedByUid', 'updatedAt']) &&
+        data.keys().hasOnly(['moduleId', 'videoUrl', 'videoTitle', 'updatedByUid', 'updatedAt']) &&
+        isValidId(data.moduleId) &&
+        data.videoUrl is string && data.videoUrl.size() <= 1000 &&
+        (data.videoUrl == '' || data.videoUrl.matches('^https://.*')) &&
+        data.videoTitle is string && data.videoTitle.size() <= 200 &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrainingProgress(data) {
+      return data.keys().hasAll(['id', 'userId', 'moduleId', 'completedStepIds', 'quizPassed', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'userId', 'userName', 'moduleId', 'completedStepIds', 'quizPassed', 'quizScore', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+        isOptionalString(data, 'userName', 120) &&
+        isValidId(data.moduleId) &&
+        data.completedStepIds is list && data.completedStepIds.size() <= 20 &&
+        (data.completedStepIds.size() == 0 || data.completedStepIds[0] is string) &&
+        data.quizPassed is bool &&
+        isOptionalNumber(data, 'quizScore') &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidClientIssue(data) {
+      return data.keys().hasAll(['id', 'category', 'headline', 'transcript', 'createdByUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'category', 'headline', 'transcript', 'answers', 'customNotes', 'createdByUid', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.category in ['leadVolume', 'gbpVisibility', 'websiteConversion', 'followUpSpeed', 'territoryCompetition', 'other'] &&
+        data.headline is string && data.headline.size() >= 1 && data.headline.size() <= 240 &&
+        data.transcript is string && data.transcript.size() <= 4000 &&
+        (!('answers' in data) || data.answers is map) &&
+        isOptionalString(data, 'customNotes', 1000) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidWalkthrough(data) {
+      return data.keys().hasAll(['id', 'location', 'durationSeconds', 'zones', 'complexity', 'estimatedCaptureMinutes', 'fastPanWarnings', 'createdByUid', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'location', 'durationSeconds', 'zones', 'complexity', 'estimatedCaptureMinutes', 'fastPanWarnings', 'createdByUid', 'createdAt']) &&
+        isValidId(data.id) &&
+        data.location is string && data.location.size() >= 1 && data.location.size() <= 200 &&
+        (data.durationSeconds is int || data.durationSeconds is float) && data.durationSeconds >= 0 && data.durationSeconds <= 86400 &&
+        data.zones is list && data.zones.size() <= 30 &&
+        (data.zones.size() == 0 || data.zones[0] is string) &&
+        data.complexity in ['standard', 'detailed', 'multiArea'] &&
+        (data.estimatedCaptureMinutes is int || data.estimatedCaptureMinutes is float) &&
+        (data.fastPanWarnings is int || data.fastPanWarnings is float) &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. Team Members (PII-protected: Admin or self by verified email/uid)
+    match /teamMembers/{seatId} {
+      allow get: if isVerifiedUser() && isValidId(seatId) && (
+        isAdmin() ||
+        existing().uid == request.auth.uid ||
+        existing().email == request.auth.token.email
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        existing().uid == request.auth.uid ||
+        existing().email == request.auth.token.email
+      );
+      allow create: if isVerifiedUser() && isValidId(seatId) &&
+        isValidTeamMember(incoming()) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(seatId) &&
+        isValidTeamMember(incoming()) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().email == request.auth.token.email &&
+            incoming().uid == request.auth.uid &&
+            incoming().role == existing().role &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(seatId) && isAdmin();
+    }
+
+    // 2. Accounts & Canonical Email Threads (Owner or Admin)
+    match /accounts/{crmId} {
+      allow get: if isVerifiedUser() && isValidId(crmId) && (
+        isAdmin() || existing().ownerUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() || existing().ownerUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(crmId) &&
+        isValidAccount(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(crmId) &&
+        isValidAccount(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().ownerUid == request.auth.uid &&
+            incoming().ownerUid == existing().ownerUid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'decisionMaker', 'phone', 'email', 'auditFinding', 'estimatedDealValue',
+              'stage', 'mood', 'proficiency', 'county', 'vertical',
+              'gmailThreadId', 'lastMessageId', 'threadSubject', 'threadStartedAt', 'lastEmailSentAt', 'emailCount',
+              'completedStages', 'stageNotes', 'stageTimestamps', 'exportedToCRM', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(crmId) && isAdmin();
+    }
+
+    // 3. Transcribed Call Logs & Follow-Up Queue
+    match /callLogs/{logId} {
+      allow get: if isVerifiedUser() && isValidId(logId) && (
+        isAdmin() || existing().callerUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() || existing().callerUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(logId) &&
+        isValidCallLog(incoming()) &&
+        incoming().callerUid == request.auth.uid &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(logId) &&
+        isValidCallLog(incoming()) &&
+        incoming().callerUid == existing().callerUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().callerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'transcript', 'transcriptionMethod', 'followUpShared', 'followUpSentAt',
+              'intakeApproved', 'followUpDraftSubject', 'followUpDraftBody',
+              'gmailThreadId', 'gmailMessageId', 'extractedSummary', 'mood', 'proficiency', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(logId) && isAdmin();
+    }
+
+    // 4. Exclusive Territory Slots
+    match /territorySlots/{slotId} {
+      allow get: if isVerifiedUser() && isValidId(slotId) && (
+        isAdmin() || existing().updatedByUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() || existing().updatedByUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(slotId) &&
+        isValidTerritorySlot(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(slotId) &&
+        isValidTerritorySlot(incoming()) &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().updatedByUid == request.auth.uid &&
+            incoming().updatedByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'partnerNotes', 'updatedByUid', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(slotId) && isAdmin();
+    }
+
+    // 5. Shared Training Module Videos (Team reads, Admin publishes https URLs)
+    match /trainingModules/{moduleId} {
+      allow get: if isVerifiedUser() && isValidId(moduleId) && (
+        isAdmin() || existing().moduleId == moduleId
+      );
+      allow list: if isVerifiedUser() && existing().moduleId is string;
+      allow create: if isVerifiedUser() && isValidId(moduleId) &&
+        isValidTrainingModule(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(moduleId) &&
+        isValidTrainingModule(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(moduleId) && isAdmin();
+    }
+
+    // 6. Per-User Training Completion Progress
+    match /trainingProgress/{progressId} {
+      allow get: if isVerifiedUser() && isValidId(progressId) && (
+        isAdmin() || existing().userId == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() || existing().userId == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(progressId) &&
+        isValidTrainingProgress(incoming()) &&
+        incoming().userId == request.auth.uid &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(progressId) &&
+        isValidTrainingProgress(incoming()) &&
+        incoming().userId == existing().userId &&
+        incoming().updatedAt == request.time &&
+        (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['completedStepIds', 'quizPassed', 'quizScore', 'userName', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(progressId) && isAdmin();
+    }
+
+    // 7. Client Issues
+    match /clientIssues/{issueId} {
+      allow get: if isVerifiedUser() && isValidId(issueId) && (
+        isAdmin() || existing().createdByUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() || existing().createdByUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(issueId) &&
+        isValidClientIssue(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow update: if isVerifiedUser() && isValidId(issueId) &&
+        isValidClientIssue(incoming()) &&
+        incoming().createdByUid == existing().createdByUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          isAdmin() ||
+          (
+            existing().createdByUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['answers', 'customNotes', 'headline'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(issueId) && isAdmin();
+    }
+
+    // 8. Site Walkthroughs
+    match /siteWalkthroughs/{wtId} {
+      allow get: if isVerifiedUser() && isValidId(wtId) && (
+        isAdmin() || existing().createdByUid == request.auth.uid
+      );
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() || existing().createdByUid == request.auth.uid
+      );
+      allow create: if isVerifiedUser() && isValidId(wtId) &&
+        isValidWalkthrough(incoming()) &&
+        incoming().createdByUid == request.auth.uid &&
+        incoming().createdAt == request.time;
+      allow delete: if isVerifiedUser() && isValidId(wtId) && isAdmin();
+    }
+  }
+}

@@ -1,4 +1,11 @@
-export type NavTab = 'calls' | 'territories' | 'capture' | 'roi' | 'portfolio';
+export type NavTab =
+  | 'calls'
+  | 'territories'
+  | 'capture'
+  | 'roi'
+  | 'training'
+  | 'portfolio'
+  | 'team';
 
 export type TrackKey = 'A' | 'B' | 'C' | 'D' | 'X';
 
@@ -30,6 +37,20 @@ export type IssueCategoryKey =
   | 'territoryCompetition'
   | 'other';
 
+export type TeamRole = 'admin' | 'caller';
+
+export interface TeamMember {
+  seatId: string;
+  name: string;
+  email: string;
+  role: TeamRole;
+  status: 'active' | 'invited';
+  assignedCounties: string;
+  uid?: string;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
 export interface AuditedAccount {
   priority: number;
   crmId: string;
@@ -53,6 +74,14 @@ export interface AuditedAccount {
   proficiency: WorkProficiency;
   exportedToCRM?: boolean;
   isCustomLead?: boolean;
+  estimatedDealValue?: number;
+  // Canonical email thread state (ensures every follow-up uses the exact same thread)
+  gmailThreadId?: string;
+  lastMessageId?: string;
+  threadSubject?: string;
+  threadStartedAt?: string;
+  lastEmailSentAt?: string;
+  emailCount?: number;
 }
 
 export interface AccountProgress {
@@ -70,6 +99,28 @@ export interface TerritorySlot {
   updatedAt: string;
 }
 
+export interface ExtractedCallIntake {
+  summary: string;
+  decisionMaker: string;
+  phone: string;
+  email: string;
+  county: string;
+  vertical: string;
+  estimatedDealValue: number;
+  mood: ClientMood;
+  proficiency: WorkProficiency;
+  outcome: CallLog['outcome'];
+  holdCountySlotPending: boolean;
+  auditNoteToAppend: string;
+  detectedIssue: {
+    hasIssue: boolean;
+    category: IssueCategoryKey;
+    headline: string;
+  };
+  followUpSubject: string;
+  followUpBody: string;
+}
+
 export interface CallLog {
   id: string;
   accountCrmId: string;
@@ -81,12 +132,23 @@ export interface CallLog {
   startedAt: string;
   durationSeconds: number;
   transcript: string;
+  transcriptionMethod?: 'gemini-audio' | 'live-speech' | 'manual';
   outcome: 'connected' | 'voicemail' | 'meetingBooked' | 'callback' | 'notInterested';
   followUpDueAt: number; // epoch ms
   followUpShared: boolean;
+  followUpSentAt?: string;
+  intakeApproved?: boolean;
+  extractedIntake?: ExtractedCallIntake;
+  extractedSummary?: string;
+  followUpDraftSubject?: string;
+  followUpDraftBody?: string;
+  gmailThreadId?: string;
+  gmailMessageId?: string;
   mood: ClientMood;
   proficiency: WorkProficiency;
   sprintSessionId?: 'morning' | 'afternoon';
+  callerUid?: string;
+  callerName?: string;
 }
 
 export interface CallSprintBlock {
@@ -141,4 +203,57 @@ export interface PortfolioItem {
   highlights: string[];
   featured?: boolean;
   layoutKind: 'broadsheet' | 'trade' | 'aeo';
+}
+
+export interface TrainingScriptChapter {
+  id: string;
+  timecode: string;
+  heading: string;
+  screenCue: string;
+  spokenText: string;
+}
+
+export interface TrainingChecklistStep {
+  id: string;
+  label: string;
+  detail: string;
+  practiceTab: NavTab;
+}
+
+export interface TrainingQuizQuestion {
+  id: string;
+  question: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string;
+}
+
+export interface TrainingModuleDefinition {
+  id: string;
+  order: number;
+  title: string;
+  subtitle: string;
+  durationLabel: string;
+  practiceTab: NavTab;
+  practiceCtaLabel: string;
+  chapters: TrainingScriptChapter[];
+  steps: TrainingChecklistStep[];
+  quiz: TrainingQuizQuestion[];
+}
+
+export interface TrainingModuleVideoConfig {
+  moduleId: string;
+  videoUrl: string;
+  videoTitle: string;
+  updatedAt?: string;
+}
+
+export interface TrainingProgressRecord {
+  moduleId: string;
+  completedStepIds: string[];
+  quizPassed: boolean;
+  quizScore?: number;
+  userId?: string;
+  userName?: string;
+  updatedAt?: string;
 }
